@@ -7,3 +7,6 @@ __pycache__/
 # Hook runtime logs
 .claude/hooks/.logs/
 
+# .agents/skills is a junction -> .claude/skills (Windows); do not double-track
+.agents/skills/
+
