@@ -1,0 +1,6 @@
+.vibecode-backup*/
+
+# Python
+__pycache__/
+*.pyc
+
