@@ -2,7 +2,7 @@
 name: context:planning
 description: "planning group entrypoint — plan-shape calibration, SIMPLE vs COMPLEX, example PRDs"
 keywords: planning, plan, simple, complex, prd, calibration, generate-plan
-related: [context:root]
+related: []
 date: 09-08-26
 ---
 

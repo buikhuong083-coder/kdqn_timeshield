@@ -2,7 +2,7 @@
 name: context:tests
 description: "tests group entrypoint — test runner status, verification commands, debugging quirks"
 keywords: tests, testing, verification, self-test, pytest, unittest, run commands, debugging
-related: [context:root]
+related: []
 date: 09-08-26
 ---
 

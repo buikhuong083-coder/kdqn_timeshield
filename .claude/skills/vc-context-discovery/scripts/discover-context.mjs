@@ -49,7 +49,7 @@ function walk(dir, out = []) {
   for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
     const rel = path.join(dir, entry.name);
     if (entry.isDirectory()) walk(rel, out);
-    else out.push(rel);
+    else out.push(rel.split(path.sep).join("/")); // normalize to / so all downstream matching is OS-independent
   }
   return out;
 }
@@ -165,7 +165,7 @@ function contextDocsWithFm() {
 function groupOf(relPath) {
   // process/context/{group}/all-{group}.md -> {group}; root all-context.md -> null
   const rest = relPath.replace(/^process\/context\//, "");
-  const parts = rest.split(path.sep);
+  const parts = rest.split("/");
   return parts.length > 1 ? parts[0] : null;
 }
 

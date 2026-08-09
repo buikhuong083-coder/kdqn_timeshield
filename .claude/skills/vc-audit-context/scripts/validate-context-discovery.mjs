@@ -36,7 +36,7 @@ function walk(dir, predicate, out = []) {
   for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
     const rel = path.join(dir, entry.name);
     if (entry.isDirectory()) walk(rel, predicate, out);
-    else if (!predicate || predicate(rel)) out.push(rel);
+    else if (!predicate || predicate(rel)) out.push(rel.split(path.sep).join("/")); // normalize to / for OS-independent matching
   }
   return out;
 }

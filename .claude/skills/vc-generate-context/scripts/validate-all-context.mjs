@@ -48,7 +48,10 @@ if (exists(contextFile)) {
   const textWithoutFrontmatter = text.startsWith("---")
     ? text.replace(/^---\n[\s\S]*?\n---\n/, "")
     : text;
-  if (!/^#\s+/.test(textWithoutFrontmatter)) fail(`${contextFile} missing top-level heading`);
+  // Test against the first non-blank line so a blank line between frontmatter and
+  // the heading (or trailing newline) does not produce a false "missing heading".
+  const firstNonBlank = textWithoutFrontmatter.replace(/^\s*\n/, "");
+  if (!/^#\s+/.test(firstNonBlank)) fail(`${contextFile} missing top-level heading`);
   for (const section of ["Repository Structure", "Technology Stack"]) {
     if (!text.includes(`## ${section}`)) fail(`${contextFile} missing ${section} section`);
   }
