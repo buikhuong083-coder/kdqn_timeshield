@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Tương tác Windows: khóa màn hình, giết tiến trình, chính sách, nhận diện."""
+"""Windows interactions: lock workstation, kill processes, policies, detection."""
 import ctypes
 import os
 import re
@@ -10,7 +10,7 @@ _IMAGE_HEADER_RE = re.compile(r"^\S+\s+\d+\s+\d+\s+(.*?)\s+([A-Za-z]:\\\S+)$", r
 
 
 def lock_workstation():
-    """Khóa màn hình Windows (LockWorkStation). Trả về True nếu gọi thành công."""
+    """Lock the Windows screen (LockWorkStation). Returns True on success."""
     try:
         return ctypes.windll.user32.LockWorkStation() != 0
     except Exception:
@@ -18,7 +18,7 @@ def lock_workstation():
 
 
 def get_running_processes():
-    """Trả về set tên tiến trình đang chạy (không đuôi .exe, chữ thường)."""
+    """Return a set of running process names (without .exe, lowercase)."""
     rc, out, _ = common.run_cmd(["tasklist", "/FO", "CSV", "/NH"])
     names = set()
     if rc != 0:
@@ -33,16 +33,16 @@ def get_running_processes():
 
 
 def kill_process(name):
-    """Kill tiến trình theo tên (tự thêm .exe nếu thiếu). Trả về (ok, message)."""
+    """Kill a process by name (.exe appended automatically if missing). Returns (ok, message)."""
     image = name if name.lower().endswith(".exe") else name + ".exe"
     rc, _, err = common.run_cmd(["taskkill", "/F", "/T", "/IM", image])
     if rc == 0:
-        return True, "đã chặn {}".format(name)
-    return False, err.strip() or "không chặn được {}".format(name)
+        return True, "blocked {}".format(name)
+    return False, err.strip() or "failed to block {}".format(name)
 
 
 def get_process_path(name):
-    """Tìm đường dẫn executable của tiến trình bằng wmic (nếu có)."""
+    """Find the executable path of a process via wmic (if available)."""
     rc, out, _ = common.run_cmd(
         ["wmic", "process", "where", "name='{}.exe'".format(name), "get", "ExecutablePath", "/value"],
         timeout=15,
@@ -55,7 +55,7 @@ def get_process_path(name):
 
 
 def set_taskmanager_disabled(disable=True):
-    """Bật/tắt chính sách vô hiệu Task Manager trong registry (HKLM)."""
+    """Enable/disable the Task Manager policy in the registry (HKCU)."""
     import winreg
     val = 1 if disable else 0
     try:

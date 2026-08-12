@@ -1,1 +1,1 @@
-"""KDQN Security — thư viện dùng chung."""
+"""KDQN TimeShield shared library."""

@@ -1,108 +1,130 @@
-# KDQN Security — Kiểm soát thời gian sử dụng máy tính cho con
+# KDQN TimeShield — Screen time control for your child
 
-Ứng dụng parental control chạy trên Windows (Python 3.x), giúp bạn:
-- Đặt **thời gian cho phép** con dùng máy (tính bằng phút). Hết giờ → máy **tự khóa màn hình**.
-- **Chặn app game** (Roblox, Minecraft, Steam, Valorant, ...) và **web game** theo danh sách đen.
-- Bảo vệ chống con **tắt chương trình**, **sửa/reset thời gian**, **cản trở ứng dụng**.
-- Hiển thị đếm ngược nhỏ ở góc màn hình để con biết còn bao lâu.
+A parental control app for Windows (Python 3.x) that helps you:
 
-> **Quan trọng:** Phần mềm này bảo vệ tốt nhất khi con **không biết mật khẩu admin**
-> (không thể nâng quyền qua UAC). Nếu con dùng chung tài khoản admin của bạn và
-> không biết mật khẩu → đây là mức bảo vệ mạnh nhất khả thi. Một người dùng admin
-> có kỹ năng kỹ thuật cao (boot USB, cài lại Windows) thì **không phần mềm nào**
-> chống được, kể cả Microsoft Family Safety.
+- Set an **allowed screen time** for your child (in minutes). When time runs out → the machine **locks automatically**.
+- **Block game apps** (Roblox, Minecraft, Steam, Valorant, ...) and **web games** via a blocklist.
+- Prevent the child from **killing the program**, **editing/resetting the timer**, or **interfering with the app**.
+- Show a small countdown overlay in the corner so the child knows how much time is left.
+
+> **Important:** This software works best when your child **does not know the admin password**
+> (cannot elevate through UAC). If you share your admin account with your child and
+> they do not know the password → this is the strongest protection possible. A technically
+> skilled admin (boot USB, reinstall Windows) **cannot be stopped by any software**,
+> including Microsoft Family Safety.
 
 ---
 
-## Yêu cầu
+## Requirements
 
 - Windows 10/11
-- Python 3.8+ (cài tại: <https://www.python.org/downloads/>)
-  - Khi cài Python nhớ tick **"Add Python to PATH"**.
+- Python 3.8+ (install from: <https://www.python.org/downloads/>)
+  - When installing Python, check **"Add Python to PATH"**.
 
 ---
 
-## Cài đặt (một lần, cần quyền admin)
+## Installation (one-time, admin rights required)
 
-1. Mở thư mục dự án.
+1. Open the project folder.
 2. **Double-click `install.bat`**.
-   - Windows hỏi UAC → bấm **Có** (cần mật khẩu admin của bạn).
-3. Làm theo hướng dẫn trên màn hình (đặt mật khẩu quản trị nếu muốn — bỏ trống = mặc định).
-4. Xong → trên Desktop xuất hiện shortcut **"KDQN - Cai dat"**.
+   - Windows will show a UAC prompt → click **Yes** (requires your admin password).
+3. Follow the on-screen instructions (set an admin password — required, cannot be blank).
+4. Done → a shortcut **"KDQN TimeShield"** appears on the Desktop.
 
-Chương trình bảo vệ sẽ **tự chạy** mỗi lần con đăng nhập (Task Scheduler), và
-**tự hồi sinh** nếu bị tắt (watchdog chạy mỗi phút).
+> **If you had KDQN Security (old version) installed:** uninstall it first with `uninstall.bat` or `uninstall.py` (run as admin), then install this version. The installer will warn you if it detects an old installation.
 
----
-
-## Sử dụng hằng ngày
-
-### Cho con dùng máy
-1. Bạn mở shortcut **"KDQN - Cai dat"** trên Desktop → UAC → nhập mật khẩu (nếu có đặt).
-2. Tab **"⏱ Thời gian"** → nhập **số phút** (ví dụ 60) → bấm **"Bắt đầu"**.
-3. Con dùng máy. Góc màn hình hiện **đếm ngược** "KDQN · còn 58 phút".
-4. Hết giờ → máy **tự khóa màn hình**. Con không vào lại được (không biết password).
-
-### Bạn muốn dùng máy sau khi hết giờ
-- Mở GUI → tab **"⏱ Thời gian"** → bấm **"Tạm dừng giờ đang chạy"**.
-- Khi cho con dùng tiếp → bấm **"Tiếp tục đếm giờ"** hoặc **"Reset"** rồi đặt mới.
-
-### Chặn thêm/bớt game
-- Tab **"🎮 Chặn game"**: thêm **tên process** (ví dụ `tiktok`) hoặc chọn rồi xóa.
-- Tab **"🌐 Chặn web game"**: thêm **domain** (ví dụ `fnafworld.com`), bấm **"Áp dụng hosts ngay"**.
+The guard runs **on-demand**: it is spawned by clicking **Start** in the admin GUI and exits when
+the session ends. No Task Scheduler, no watchdog — on-demand only.
 
 ---
 
-## Cách bảo vệ hoạt động (vì sao con không tắt được)
+## Daily use
 
-| Yêu cầu | Cách đạt được |
+### Giving your child screen time
+1. Open the **"KDQN TimeShield"** shortcut on the Desktop → UAC → enter your admin password.
+2. Tab **"⏱ Time"** → enter **minutes** (e.g. 60) → click **"Start"**.
+3. Your child uses the computer. A countdown **"KDQN TimeShield · 58 min left"** appears in the corner.
+4. When time runs out → the machine **locks**. The child cannot log back in (doesn't know your password).
+
+### Using the computer after time is up
+- Open the GUI → tab **"⏱ Time"** → click **"Pause running timer"** (or "Reset" → set new time).
+- To resume for your child → click **"Resume timer"**.
+
+### Blocking/unblocking games
+- Tab **"\U0001f3ae Block Games"**: add **process names** (e.g. `tiktok`) or select and remove.
+- Tab **"\U0001f310 Block Web Games"**: add **domains** (e.g. `fnafworld.com`), click **"Apply hosts now"**.
+
+---
+
+## How protection works (why your child can't disable it)
+
+| Requirement | How it's achieved |
 |---|---|
-| Không tắt được chương trình | Guard chạy **elevated** (Task Scheduler /RL HIGHEST) → `taskkill` của con (không elevated) bị từ chối. Task Manager bị vô hiệu. Watchdog tự hồi sinh trong ≤1 phút. |
-| Không sửa / reset thời gian | Cấu hình ký **HMAC-SHA256** bằng khóa bí mật. Sửa trái phép → guard vào **chế độ an toàn** (khóa máy + chặn hết) cho tới khi bạn reset qua GUI. File cấu hình bị **ACL** chặn ghi. |
-| Không đổi giờ để né deadline | Guard so chéo `time.time()` với `time.monotonic()`. Giờ nhảy bất thường → khóa máy + ghi nhật ký. (Đổi giờ cũng cần quyền admin.) |
-| Không mở GUI / tạm dừng | GUI chỉ chạy **elevated** (cần UAC + password admin). |
-| Không vào lại sau khi hết giờ | Deadline lưu trong config; mỗi lần con đăng nhập guard thấy hết giờ → khóa ngay. |
+| Can't kill the guard | Guard runs **elevated** (spawned by admin GUI via UAC) → child's `taskkill` (non-elevated) is denied. Task Manager is disabled during sessions. |
+| Can't edit / reset the timer | Config is **HMAC-SHA256-signed** with a secret key. Unauthorized edits → guard enters **safe mode** (lock + block everything) until you reset via GUI. Config file is **ACL-protected** against writes. |
+| Can't change the clock to bypass the deadline | Guard cross-checks `time.time()` with `time.monotonic()`. Abnormal clock jumps → lock + log. (Changing the clock also requires admin rights.) |
+| Can't open the GUI / pause | GUI only runs **elevated** (UAC + admin password). Sensitive buttons (Pause, Resume, Reset, Uninstall, game/web edits) require **password re-entry**. GUI auto-locks after 3 minutes of inactivity. |
+| Can't re-enter after time expires | Deadline is persisted in config; guard checks on every tick and locks immediately when time's up. |
 
 ---
 
-## Kiểm tra hệ thống
+## Safety & threat model
 
-- **Còn sống?** Mở Task Manager (chế độ xem chi tiết) → tìm `pythonw.exe` chạy `guard.py`.
-- **Nhật ký:** GUI → tab **"📋 Nhật ký"**. File log tại `C:\ProgramData\KDQN\logs\`.
-- **Hết giờ thử:** đặt 1–2 phút rồi ngồi chờ. Giữ sẵn mật khẩu để mở lại.
+KDQN TimeShield assumes the child **does not know the admin password** and therefore **cannot elevate through UAC**. Under this model:
 
----
+- **Process blocking:** `taskkill` kills blacklisted processes every 2 seconds. Prefer **firewall path rules** (stronger — rename-resistant).
+- **Web blocking:** domains are routed to `0.0.0.0` via the `hosts` file. Guard re-enforces the block zone on startup and every 60 seconds.
+- **DNS-over-HTTPS off:** DoH in Chrome/Edge/Firefox/Opera is disabled via registry policy to ensure `hosts` takes effect.
+- **Anti-tamper:** `C:\ProgramData\KDQN-TimeShield\config.json` is ACL + HMAC double-protected. Tampered config → safe mode (lock + block everything).
 
-## Gỡ cài đặt
+**Known limits (stated honestly):**
 
-- Mở GUI → tab **"⚙ Hệ thống"** → **"Gỡ cài đặt"** (hoặc chạy `uninstall.py` với quyền admin).
-- Sẽ dọn: 2 Task Scheduler, firewall rules, vùng chặn trong hosts, thư mục `ProgramData\KDQN`, shortcut, và bật lại Task Manager.
-
----
-
-## Lưu ý / giới hạn
-
-- **Đóng gói .exe** (PyInstaller) là tùy chọn sau này nếu muốn chạy trên máy khác không cần cài Python.
-- **DNS-over-HTTPS** (DoH) trong trình duyệt có thể né chặn web qua hosts — hầu hết trẻ không bật; guard vẫn khôi phục hosts mỗi khi khởi động.
-- Guard cần Python trong `PATH`; nếu không chạy, kiểm tra bằng cách chạy `python guard.py` elevated xem log.
+- Process-name blocking (`taskkill /IM`) is trivially bypassed by renaming the game `.exe`. **Firewall path rules** are the stronger layer.
+- `hosts` only blocks plain DNS. The child could switch to a custom DNS, use DoH (if policy is removed), or use a VPN/direct IP to bypass.
+- A child with admin knowledge (knowing the password, booting from USB, reinstalling Windows) cannot be stopped by any software. This is a physical access limitation, not a KDQN TimeShield limitation.
+- Guard crash mid-session: no watchdog (on-demand design). Crash → protection ends. The admin can restart the session via the GUI.
 
 ---
 
-## Cấu trúc mã nguồn
+## Checking the system
+
+- **Is guard running?** Open Task Manager (detail view) → look for `pythonw.exe` running `guard.py`.
+- **Logs:** GUI → tab **"\U0001f4cb Log"**. Log files are at `C:\ProgramData\KDQN-TimeShield\logs\`.
+- **Test the timer:** set 1–2 minutes and watch. Keep your admin password ready to log back in.
+
+---
+
+## Uninstall
+
+- Open the GUI → tab **"⚙ System"** → **"Uninstall"** (or run `uninstall.bat` / `uninstall.py` with admin rights).
+- Cleans up: running guard, data dir, app dir, firewall rules, hosts block zone, legacy Task Scheduler tasks (if any), shortcut, and re-enables Task Manager.
+- **If you had the old KDQN Security installed:** the old install's `C:\ProgramData\KDQN` is NOT automatically removed — delete it manually or run the old `uninstall.py` first.
+
+---
+
+## Repository structure
 
 ```
-kdqn_security/
-  install.bat / install.py   # cài đặt một lần
-  uninstall.py               # gỡ cài đặt
-  guard.py                   # tiến trình giám sát chính (overlay + chặn + khóa)
-  watchdog.py                # hồi sinh guard nếu bị tắt
-  guard_admin.py             # GUI quản trị
+kdqn_timeshield/
+  install.bat / install.py   # one-time installation
+  uninstall.bat / uninstall.py  # uninstall
+  guard.py                   # main monitoring process (overlay + blocking + lock)
+  guard_admin.py             # admin GUI
+  README.md
   lib/
-    common.py                # đường dẫn, nhật ký, quyền
-    crypto.py                # HMAC + khóa bí mật + hash password
-    config.py                # config ký HMAC + ACL
-    blocklists.py            # danh sách đen mặc định
-    windows.py               # lock màn hình, taskkill, policy
-    hosts.py                 # chặn web qua file hosts
-    firewall.py              # chặn outbound qua netsh
+    common.py                # paths, logging, permissions
+    crypto.py                # HMAC + secret key + password hashing
+    config.py                # HMAC-signed config + ACL
+    blocklists.py            # default blocklists
+    windows.py               # lock screen, taskkill, policy
+    hosts.py                 # web blocking via hosts file
+    firewall.py              # outbound blocking via netsh
+    network.py               # DNS-over-HTTPS suppression
+    verify.py                # read-only install verification
 ```
+
+## Notes
+
+- **Python only** — no pip dependencies, no packaging. Runs directly from source on any Windows machine with Python 3.8+.
+- **No Windows Service** — session 0 cannot show the overlay or lock the interactive desktop. Guard runs as a desktop process.
+- The config is **HMAC-signed with a 32-byte secret key** generated at install time. Both the secret key and config sit in `C:\ProgramData\KDQN-TimeShield\` — the ACL blocks writes; the HMAC detects tampering.

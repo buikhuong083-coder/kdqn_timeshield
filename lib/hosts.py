@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Chặn web game qua file HOSTS (C:\\Windows\\System32\\drivers\\etc\\hosts).
+"""Block web games via the HOSTS file (C:\\Windows\\System32\\drivers\\etc\\hosts).
 
-Mỗi domain bị chặn được ghi thành dòng `0.0.0.0 <domain>` trong vùng đánh dấu
-KDQN. Guard đảm bảo vùng này đúng mỗi khi khởi động và định kỳ, để khôi phục
-nếu con xóa/sửa được. Cần quyền Administrator để ghi hosts.
+Each blocked domain is written as a line `0.0.0.0 <domain>` in the marked
+KDQN TimeShield zone. Guard ensures this zone is correct on startup and
+periodically, to restore it if the child removes/modifies it. Requires
+Administrator rights to write the hosts file.
 """
 import os
 
@@ -14,21 +15,22 @@ HOSTS_PATH = os.path.join(
     r"System32\drivers\etc\hosts",
 )
 
-MARKER_START = "# === KDQN SECURITY BLOCKLIST START ==="
-MARKER_END = "# === KDQN SECURITY BLOCKLIST END ==="
+MARKER_START = "# === KDQN TIMESHIELD BLOCKLIST START ==="
+MARKER_END = "# === KDQN TIMESHIELD BLOCKLIST END ==="
 
 
 def apply(domains, write=True):
-    """Đọc hosts, thay vùng KDQN bằng danh sách chặn mới.
+    """Read hosts, replace the KDQN TimeShield zone with the new blocklist.
 
-    Nếu write=False chỉ kiểm tra xem vùng hiện tại có khớp không.
-    Trả về (ok, changed): changed=True nếu có thay đổi cần ghi.
+    If write=False, only checks whether the current zone matches.
+    Returns (ok, changed): changed=True means a write is needed.
     """
     try:
         with open(HOSTS_PATH, "r", encoding="utf-8", errors="replace") as f:
             content = f.read()
     except FileNotFoundError:
         content = ""
+    content_orig = content
 
     block_lines = []
     for d in domains:
@@ -40,29 +42,36 @@ def apply(domains, write=True):
     new_zone = "\n".join([MARKER_START] + block_lines + [MARKER_END]) if block_lines else \
         MARKER_START + "\n" + MARKER_END
 
-    # Xóa vùng KDQN cũ nếu có
+    # Remove old KDQN TimeShield zone if present
     start = content.find(MARKER_START)
     end = content.find(MARKER_END)
     if start != -1 and end != -1:
         before = content[:start]
         after = content[end + len(MARKER_END):]
         content = before + after
-        changed = True
     else:
-        changed = False
+        start = -1
 
-    # Nối vùng mới
+    # Append new zone
     new_content = content.rstrip("\r\n") + "\n" + new_zone + "\n"
+
+    # changed=True only when new content DIFFERS from current.
+    # Previously returned changed=True whenever an old zone existed — causing
+    # false positives when hosts already matched but verify_hosts reported error.
+    changed = start == -1 or new_content != content_orig
 
     if not write:
         return True, changed
 
     try:
-        tmp = HOSTS_PATH + ".kdqn"
-        with open(tmp, "w", encoding="utf-8") as f:
+        # Write DIRECTLY via open(w), NOT os.replace.
+        # os.replace (rename/delete target file) is blocked by Windows on the
+        # system hosts file even when elevated — direct overwrite is allowed.
+        # (Verified via elevated probe: APPEND OK, OS.REPLACE FAIL,
+        #  OPEN-W DIRECT WRITE OK.)
+        with open(HOSTS_PATH, "w", encoding="utf-8") as f:
             f.write(new_content)
-        os.replace(tmp, HOSTS_PATH)
-        return True, True
+        return True, changed
     except PermissionError:
         return False, changed
     except OSError:
@@ -70,16 +79,16 @@ def apply(domains, write=True):
 
 
 def ensure(domains):
-    """Đảm bảo blocklist khớp. Trả về True nếu hosts đang đúng (hoặc đã ghi xong)."""
-    ok, _ = apply(domains, write=False)
-    if ok:
+    """Ensure blocklist matches. Rewrite hosts if needed. Returns True if hosts are correct or were fixed."""
+    ok, changed = apply(domains, write=False)
+    if ok and not changed:
         return True
     ok2, _ = apply(domains, write=True)
     return ok2
 
 
 def current():
-    """Đọc danh sách domain đang bị chặn trong vùng KDQN."""
+    """Read the list of domains currently blocked in the KDQN TimeShield zone."""
     try:
         with open(HOSTS_PATH, "r", encoding="utf-8", errors="replace") as f:
             content = f.read()
@@ -106,7 +115,7 @@ if __name__ == "__main__":
     import lib.blocklists as blocklists
     if "--dry-run" in sys.argv:
         print("HOSTS:", HOSTS_PATH)
-        print("Chặn hiện tại:", current())
-        print("Kiểm tra không ghi:", apply(blocklists.DEFAULT_WEB_BLOCKLIST, write=False))
+        print("Currently blocked:", current())
+        print("Read-only check:", apply(blocklists.DEFAULT_WEB_BLOCKLIST, write=False))
     else:
         print("current:", current())

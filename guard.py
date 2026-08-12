@@ -1,15 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Guard — tiến trình giám sát chính của KDQN.
+"""Guard — KDQN TimeShield monitoring process (per-session, on-demand).
 
-Chạy elevated (qua Task Scheduler, At Logon + highest privileges). Đảm nhận:
-- Hiển thị overlay đếm ngược thời gian còn lại (tkinter, luôn ở trên cùng).
-- Chặn app game (taskkill theo tên tiến trình) + khôi phục blocklist web (hosts).
-- Khóa màn hình khi hết thời gian cho phép.
-- So chéo đồng hồ (time vs monotonic) để chống đổi giờ hệ thống.
-- Ghi nhật ký, vào chế độ an toàn khi config bị chỉnh sửa trái phép.
+Spawned by the admin GUI (elevated) when parent clicks "Start". Responsibilities:
+- Block game apps (taskkill by process name) + restore web blocklist (hosts).
+- Show countdown overlay (tkinter, always-on-top).
+- Lock workstation EXACTLY ONCE when time expires or config is tampered, then exit.
+- Cross-check clock (time vs monotonic) to detect system clock changes.
+- Disable Task Manager during session; re-enable on exit.
 
-Nếu không chạy elevated, tiến trình vẫn tồn tại nhưng chỉ hiển thị cảnh báo
-và thoát sau vài giây (watchdog sẽ báo cáo).
+Does NOT run permanently — only exists while an active session is in progress.
+No watchdog, no Task Scheduler.
 """
 import os
 import sys
@@ -23,49 +23,115 @@ except Exception:
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+
+import lib.blocklists as blocklists
 import lib.common as common
 import lib.config as config
 import lib.hosts as hosts
+import lib.network as network
 import lib.windows as windows
 
 LOOP_SECONDS = 2
-
-# Theo dõi trạng thái để log đúng một lần khi thay đổi
-_last = {"session_active": None, "paused": None, "tamper": None}
 
 
 def log(msg):
     common.log(msg, tag="GUARD")
 
 
-def running_snapshot():
-    """Trả về (cfg, ok, session_active, remaining)."""
-    cfg, ok = config.load_validated()
+def write_pid(pid):
+    try:
+        os.makedirs(os.path.dirname(common.GUARD_PID_FILE), exist_ok=True)
+        with open(common.GUARD_PID_FILE, "w") as f:
+            f.write(str(pid))
+    except Exception:
+        pass
+
+
+def remove_pid():
+    try:
+        if os.path.exists(common.GUARD_PID_FILE):
+            os.remove(common.GUARD_PID_FILE)
+    except Exception:
+        pass
+
+
+def _unblock_hosts():
+    try:
+        hosts.apply([], write=True)
+        log("web blocking removed (hosts restored to normal)")
+    except Exception as e:
+        log("web unblock error: {}".format(e))
+
+
+def compute_enforcement(cfg, ok, now=None):
+    """Pure function: should guard enforce (block games/hosts) right now?
+
+    Returns True only when config is valid, session is active (not paused),
+    and deadline is still in the future.
+    """
+    if now is None:
+        now = time.time()
+    if not ok:
+        return False
     deadline = cfg.get("deadline_epoch", 0) or 0
-    session_active = deadline > 0
-    if session_active:
-        remaining = max(0, int(deadline - time.time()))
-    else:
-        remaining = 0
-    return cfg, ok, session_active, remaining
+    paused = cfg.get("paused", True)
+    if paused:
+        return False
+    if deadline <= 0:
+        return False
+    return deadline > now
 
 
-def _state_changed(key, value):
-    if _last.get(key) != value:
-        _last[key] = value
-        return True
-    return False
+def blocking_worker():
+    """Daemon thread: block games + enforce hosts. Reads config each tick to
+    know whether a session is active — when session ends, unblock; when session
+    is active, enforce. Dies with the process when guard exits."""
+    last_hosts_check = 0.0
+    last_doh_check = 0.0
+    while True:
+        try:
+            cfg, ok = config.load_validated()
+            now = time.time()
+
+            enforce = compute_enforcement(cfg, ok)
+
+            if enforce:
+                processes_to_block, web_to_block = blocklists.get_effective_blocklists(cfg)
+                blocklist = [b.lower() for b in processes_to_block if b]
+                running = windows.get_running_processes()
+                for name in blocklist:
+                    if name in running:
+                        okk, msg = windows.kill_process(name + ".exe")
+                        if okk:
+                            log("blocked game: " + msg)
+
+                if now - last_hosts_check > 60:
+                    last_hosts_check = now
+                    hosts.ensure(web_to_block)
+                    if now - last_doh_check > 300:
+                        last_doh_check = now
+                        network.apply_doh_policies()
+            else:
+                if now - last_hosts_check > 60:
+                    last_hosts_check = now
+                    _unblock_hosts()
+        except Exception as e:
+            log("blocking_worker error: {}".format(e))
+        time.sleep(LOOP_SECONDS)
 
 
 class CountdownOverlay:
-    """Cửa sổ nhỏ ở góc màn hình hiển thị thời gian còn lại.
-
-    overrideredirect = không viền/không nút đóng; topmost = luôn trên cùng;
-    không xuất hiện trong taskbar. Không có nút tắt.
-    """
+    """Small corner window showing remaining time.
+    overrideredirect = no border/close button; topmost = always on top."""
 
     def __init__(self, root):
         self.root = root
+        self.root.withdraw()
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
         try:
@@ -76,26 +142,17 @@ class CountdownOverlay:
             self.root.attributes("-alpha", 0.9)
         except Exception:
             pass
-
-        # Nhận diện bằng class name KDQN
         try:
-            self.root.wm_attributes("-class", "KDQN")
+            self.root.wm_attributes("-class", "KDQN-TimeShield")
         except Exception:
             pass
 
         self.label = tk.Label(
-            root,
-            text="",
-            bg="#1a1a2e",
-            fg="#ffffff",
-            font=("Consolas", 13, "bold"),
-            padx=10,
-            pady=5,
+            root, text="", bg="#1a1a2e", fg="#ffffff",
+            font=("Consolas", 13, "bold"), padx=10, pady=5,
         )
         self.label.pack()
         self._show = False
-        self._minutes = 0
-        self._paused = False
         self._place()
 
     def _place(self):
@@ -106,148 +163,207 @@ class CountdownOverlay:
         self.root.geometry("+{}+10".format(x))
 
     def update(self, remaining, paused):
-        """Cập nhật nội dung. Ẩn overlay khi paused hoặc không còn giờ."""
-        self._paused = paused
         mins, secs = divmod(int(remaining), 60)
-        if not paused and mins > 0:
-            text = "KDQN · còn {:d} phút".format(mins)
-        elif not paused:
-            text = "KDQN · hết giờ"
+        if paused:
+            text = "KDQN TimeShield - paused - {:02d}:{:02d} left".format(mins, secs)
+        elif remaining > 0:
+            text = "KDQN TimeShield - {:02d}:{:02d} left".format(mins, secs)
         else:
-            text = ""
+            text = "KDQN TimeShield - time's up"
         self.label.config(text=text)
-        should_show = bool(text) and mins >= 0 and not paused
-        if should_show != self._show:
-            if should_show:
-                self._place()
-                self.root.deiconify()
-            else:
-                self.root.withdraw()
-            self._show = should_show
-
-    def run(self):
-        self.root.mainloop()
+        if bool(text):
+            self._place()
+            self.root.deiconify()
+        else:
+            self.root.withdraw()
 
 
-def block_loop():
-    """Chặn tiến trình game + đảm bảo hosts. Chạy trong thread riêng."""
-    last_hosts_check = 0.0
-    while True:
-        try:
-            cfg, ok = config.load_validated()
-            if not ok:
-                time.sleep(LOOP_SECONDS)
-                continue
-            blocklist = [b.lower() for b in cfg.get("blocklist", []) if b]
-            running = windows.get_running_processes()
-            for name in blocklist:
-                if name in running:
-                    okkill, msg = windows.kill_process(name + ".exe")
-                    if okkill and _state_changed("block_" + name, 1):
-                        log("chặn game: " + msg)
-
-            # Kiểm tra hosts định kỳ (khôi phục nếu bị xóa/sửa)
-            now = time.time()
-            if now - last_hosts_check > 60:
-                last_hosts_check = now
-                hosts.ensure(cfg.get("web_blocklist", []))
-        except Exception as e:
-            log("block_loop lỗi: {}".format(e))
-        time.sleep(LOOP_SECONDS)
+def cleanup_and_exit(code):
+    log("Guard exiting (pid={})".format(os.getpid()))
+    try:
+        _unblock_hosts()
+    except Exception:
+        pass
+    try:
+        windows.set_taskmanager_disabled(False)
+    except Exception:
+        pass
+    remove_pid()
+    sys.exit(code)
 
 
 def main():
-    log("Guard khởi động (pid={})".format(os.getpid()))
+    pid = os.getpid()
+    write_pid(pid)
+    log("Guard started (pid={})".format(pid))
 
     if not common.is_elevated():
-        # Không elevated: vẫn chạy giám sát nhưng không ghi hosts / không khóa được
-        # mạnh. Giữ nguyên để watchdog hoạt động. Cảnh báo 1 lần.
-        log("CẢNH BÁO: guard chạy không elevated")
+        log("WARNING: guard running without elevation")
 
-    # Đảm bảo Task Manager bị vô hiệu (cho người dùng thường)
-    windows.set_taskmanager_disabled(True)
-
-    # Đảm bảo hosts đúng ngay khi khởi động
-    try:
-        cfg0, _ = config.load_validated()
-        hosts.ensure(cfg0.get("web_blocklist", []))
-    except Exception:
-        pass
-
-    threading.Thread(target=block_loop, daemon=True).start()
-
-    if tk is None:
-        log("Không có tkinter — chạy không overlay")
-        while True:
-            _enforce()
-            time.sleep(LOOP_SECONDS)
-        return
-
-    root = tk.Tk()
-    overlay = CountdownOverlay(root)
-    anchor = [time.time(), time.monotonic()]
-
-    def tick():
-        try:
-            _enforce(anchor)
-        except Exception as e:
-            log("tick lỗi: {}".format(e))
-        root.after(LOOP_SECONDS * 1000, tick)
-
-    tick()
-    root.mainloop()
-
-
-def _enforce(anchor):
-    """Chu kỳ chính: xác thực config, so đồng hồ, khóa khi hết giờ, cập nhật overlay."""
     cfg, ok = config.load_validated()
-
-    # 1) Phát hiện chỉnh sửa trái phép -> chế độ an toàn
-    if not ok:
-        if _state_changed("tamper", 1):
-            log("CẢNH BÁO: config sai chữ ký hoặc thiếu — chế độ an toàn, khóa máy")
-        windows.lock_workstation()
-        return
-
-    # 2) So chéo đồng hồ: nếu giờ hệ thống nhảy ngược/tiến bất thường giữa 2 lần check
-    wall0, mono0 = anchor
-    wall1, mono1 = time.time(), time.monotonic()
-    drift = (wall1 - wall0) - (mono1 - mono0)
-    # Đổi giờ đáng ngờ khi lệch > 2 giây so với monotonic
-    if abs(drift) > 2:
-        log("CẢNH BÁO: đồng hồ hệ thống bị đổi (drift={:.1f}s) — khóa máy".format(drift))
-        windows.lock_workstation()
-    anchor[0], anchor[1] = wall1, mono1
-
-    # 3) Trạng thái phiên
+    now = time.time()
     deadline = cfg.get("deadline_epoch", 0) or 0
     paused = cfg.get("paused", True)
-    session_active = deadline > 0
+    frozen = cfg.get("remaining_seconds", 0) or 0
 
-    if _state_changed("session_active", session_active):
-        log("Phiên hoạt động: " + ("BẬT (deadline={})".format(deadline) if session_active else "TẮT"))
-    if _state_changed("paused", paused):
-        log("Trạng thái tạm dừng: " + ("có" if paused else "không"))
+    if not ok:
+        log("WARNING: config signature invalid or missing — locking machine")
+        windows.lock_workstation()
+        cleanup_and_exit(0)
 
-    # 4) Hết giờ -> khóa máy
-    if session_active and not paused:
-        remaining = deadline - time.time()
-        if remaining <= 0:
-            if _state_changed("locked", 1):
-                log("HẾT GIỜ — khóa máy")
-            windows.lock_workstation()
+    active = not paused and deadline > 0 and deadline > now
+    paused_session = paused and frozen > 0
 
-    # 5) Cập nhật overlay
+    if not active and not paused_session:
+        log("No session — guard exiting")
+        cleanup_and_exit(0)
+    if active:
+        log("Session started: {} seconds remaining".format(int(deadline - now)))
+    else:
+        log("Session paused — {} seconds frozen".format(frozen))
+    windows.set_taskmanager_disabled(True)
+
+    threading.Thread(target=blocking_worker, daemon=True).start()
+
+    overlay_root = None
+    overlay = None
     if tk is not None:
         try:
-            remaining = max(0, int(deadline - time.time())) if session_active else 0
-            overlay.update(remaining, paused)
+            overlay_root = tk.Tk()
+            overlay = CountdownOverlay(overlay_root)
         except Exception:
-            pass
+            log("Error creating overlay — running without overlay")
+
+    anchor = [time.time(), time.monotonic()]
+    exit_reason = None
+
+    try:
+        while True:
+            cfg, ok = config.load_validated()
+            now = time.time()
+            deadline = cfg.get("deadline_epoch", 0) or 0
+            paused = cfg.get("paused", True)
+            frozen = cfg.get("remaining_seconds", 0) or 0
+
+            # 1) Invalid config signature → lock once → exit
+            if not ok:
+                if exit_reason is None:
+                    exit_reason = "tamper"
+                    log("WARNING: config signature invalid — locking machine")
+                    windows.lock_workstation()
+                break
+
+            # 2) No session → exit
+            if not paused and deadline <= 0:
+                log("Session cancelled — guard exiting")
+                break
+            if paused and frozen <= 0:
+                log("Paused session cleared — guard exiting")
+                break
+
+            # 3) Paused → overlay only, no enforcement
+            if paused:
+                remaining = frozen
+                if overlay is not None and overlay_root is not None:
+                    try:
+                        overlay.update(int(remaining), paused)
+                        overlay_root.update()
+                    except Exception:
+                        overlay_root = None
+                        overlay = None
+                time.sleep(LOOP_SECONDS)
+                continue
+
+            # 4) Active — enforcement
+            remaining = deadline - now
+            if remaining <= 0:
+                if exit_reason is None:
+                    exit_reason = "expired"
+                    log("TIME'S UP — locking machine")
+                    windows.lock_workstation()
+                break
+
+            # 5) Clock drift detection
+            wall0, mono0 = anchor
+            wall1, mono1 = now, time.monotonic()
+            drift = (wall1 - wall0) - (mono1 - mono0)
+            if abs(drift) > 2:
+                log("WARNING: system clock changed (drift={:.1f}s) — locking machine".format(drift))
+                windows.lock_workstation()
+            anchor[0], anchor[1] = wall1, mono1
+
+            # 6) Update overlay
+            if overlay is not None and overlay_root is not None:
+                try:
+                    overlay.update(int(remaining), paused)
+                    overlay_root.update()
+                except Exception:
+                    overlay_root = None
+                    overlay = None
+                    log("Overlay closed — continuing enforcement without overlay")
+
+            time.sleep(LOOP_SECONDS)
+    finally:
+        cleanup_and_exit(0)
+
+
+def _selftest():
+    """Run pure-logic lifecycle tests. No machine mutation. Exit 0 on pass, 1 on fail."""
+    ok = True
+
+    # Mock time
+    now = 1000.0
+    past = 900.0
+    future = 1100.0
+
+    # Case 1: invalid config → no enforcement
+    r = compute_enforcement({"deadline_epoch": future, "paused": False}, False, now=now)
+    ok = ok and (r is False)
+    print("selftest: invalid-config     {}".format("PASS" if not r else "FAIL"))
+
+    # Case 2: paused → no enforcement
+    r = compute_enforcement({"deadline_epoch": future, "paused": True}, True, now=now)
+    ok = ok and (r is False)
+    print("selftest: paused             {}".format("PASS" if not r else "FAIL"))
+
+    # Case 3: no deadline → no enforcement
+    r = compute_enforcement({"deadline_epoch": 0, "paused": False}, True, now=now)
+    ok = ok and (r is False)
+    print("selftest: no-deadline        {}".format("PASS" if not r else "FAIL"))
+
+    # Case 4: active session → enforce
+    r = compute_enforcement({"deadline_epoch": future, "paused": False}, True, now=now)
+    ok = ok and (r is True)
+    print("selftest: active-enforce     {}".format("PASS" if r else "FAIL"))
+
+    # Case 5: expired → no enforcement
+    r = compute_enforcement({"deadline_epoch": past, "paused": False}, True, now=now)
+    ok = ok and (r is False)
+    print("selftest: expired            {}".format("PASS" if not r else "FAIL"))
+
+    # Case 6: paused with frozen time → no enforcement (align with main)
+    r = compute_enforcement({"deadline_epoch": 0, "paused": True, "remaining_seconds": 300}, True, now=now)
+    ok = ok and (r is False)
+    print("selftest: paused-frozen      {}".format("PASS" if not r else "FAIL"))
+
+    # Case 7: cancelling (paused→unpaused with deadline in past) → no enforcement
+    r = compute_enforcement({"deadline_epoch": past, "paused": False}, True, now=now)
+    ok = ok and (r is False)
+    print("selftest: cancelled          {}".format("PASS" if not r else "FAIL"))
+
+    if ok:
+        print("selftest: ALL PASSED")
+    else:
+        print("selftest: FAILURES DETECTED")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except Exception as e:
-        common.log("Guard lỗi nghiêm trọng: {}".format(e), tag="GUARD")
+    if "--selftest" in sys.argv:
+        _selftest()
+    else:
+        try:
+            main()
+        except Exception as e:
+            common.log("Guard fatal error: {}".format(e), tag="GUARD")
+            remove_pid()

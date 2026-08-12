@@ -1,29 +1,30 @@
 # -*- coding: utf-8 -*-
-"""Chặn app game tầng mạng: firewall outbound theo đường dẫn executable.
+"""Block game apps at network level: outbound firewall by executable path.
 
-netsh advfirewall tạo rule block ra ngoài cho từng file .exe. Rule tồn tại độc
-lập với tiến trình nên không bị qua mặt bằng cách tên khác; chỉ cần chạy elevated.
+netsh advfirewall creates an outbound block rule per .exe file. Rules exist
+independently of processes so they can't be bypassed by renaming; only requires
+elevated rights.
 """
 import re
 
 import lib.common as common
 
-_PREFIX = common.FIREWALL_PREFIX  # "KDQN-"
+_PREFIX = common.FIREWALL_PREFIX  # "KDQN-TimeShield-"
 
 
 def rule_name(name):
-    """Tên rule = KDQN-<tên>. Loại bỏ ký tự nguy hiểm cho netsh."""
+    """Rule name = KDQN-TimeShield-<name>. Strip characters unsafe for netsh."""
     clean = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
     return "{}{}".format(_PREFIX, clean)
 
 
 def add_block(program_path, display_name):
-    """Thêm rule chặn outbound cho một executable. Trả về (ok, message)."""
+    """Add an outbound block rule for an executable. Returns (ok, message)."""
     exe = program_path.strip()
     if not exe.lower().endswith(".exe"):
-        return False, "không phải file .exe: {}".format(exe)
+        return False, "not an .exe file: {}".format(exe)
     name = rule_name(display_name)
-    # Xóa rule cũ cùng tên trước khi tạo mới để tránh trùng
+    # Delete old rule with same name before creating to avoid duplication
     rc, _, _ = common.run_cmd(["netsh", "advfirewall", "firewall", "delete", "rule", "name=" + name])
     rc, out, err = common.run_cmd(
         ["netsh", "advfirewall", "firewall", "add", "rule",
@@ -33,21 +34,21 @@ def add_block(program_path, display_name):
          "profile=any"]
     )
     if rc == 0:
-        return True, "đã chặn outbound: {}".format(exe)
-    return False, (err or out or "netsh lỗi").strip()
+        return True, "outbound blocked: {}".format(exe)
+    return False, (err or out or "netsh error").strip()
 
 
 def remove_block(display_name):
-    """Xóa rule chặn theo tên hiển thị. Trả về (ok, message)."""
+    """Remove block rule by display name. Returns (ok, message)."""
     name = rule_name(display_name)
     rc, out, err = common.run_cmd(["netsh", "advfirewall", "firewall", "delete", "rule", "name=" + name])
     if rc == 0:
-        return True, "đã bỏ chặn: {}".format(display_name)
-    return False, (err or out or "netsh lỗi").strip()
+        return True, "unblocked: {}".format(display_name)
+    return False, (err or out or "netsh error").strip()
 
 
 def list_blocked():
-    """Liệt kê các rule KDQN đang tồn tại (đường dẫn chương trình)."""
+    """List existing KDQN-TimeShield rules (program paths)."""
     rc, out, _ = common.run_cmd(
         ["netsh", "advfirewall", "firewall", "show", "rule", "name=" + _PREFIX + "all", "verbose"]
     )

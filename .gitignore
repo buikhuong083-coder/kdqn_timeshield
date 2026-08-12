@@ -1,12 +1,22 @@
 .vibecode-backup*/
 
+# Dev harness (never public)
+process/
+.claude/
+.agents/
+.codex/
+.remember/
+AGENTS.md
+CLAUDE.md
+.vc-installed-files
+.vc-version
+
+# Runtime temp artifacts
+*.log
+_restart_guard.log
+_test_guard_logic.py
+
 # Python
 __pycache__/
 *.pyc
-
-# Hook runtime logs
-.claude/hooks/.logs/
-
-# .agents/skills is a junction -> .claude/skills (Windows); do not double-track
-.agents/skills/
-
+.venv/

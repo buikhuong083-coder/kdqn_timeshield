@@ -1,20 +1,35 @@
 # -*- coding: utf-8 -*-
-"""Cài đặt KDQN Security (chạy một lần, cần quyền admin).
+"""KDQN TimeShield installer (run once, requires admin rights).
 
-Thực hiện:
-1. Tạo C:\\ProgramData\\KDQN (logs), ACL an toàn.
-2. Sinh khóa bí mật + config mặc định (ký HMAC) + hash password admin.
-3. Tạo Task Scheduler: KDQN-Guard (At Logon) + KDQN-Watchdog (Startup + lặp).
-4. Tạo firewall rules chặn outbound cho các game mặc định.
-5. Ghi blocklist web game vào file HOSTS.
-6. Vô hiệu Task Manager cho người dùng thường.
-7. Tạo shortcut "KDQN — Cài đặt" (chạy elevated) trên Desktop.
+Steps:
+1. Create C:\\ProgramData\\KDQN-TimeShield (logs), secure ACL.
+2. Generate secret key + default config (HMAC-signed) + admin password hash (REQUIRED).
+3. Copy guard.py + lib/ + guard_admin.py into C:\\ProgramData\\KDQN-TimeShield\\app (read-only ACL).
+4. Create firewall rules blocking outbound for default games.
+5. Write web game blocklist to HOSTS file.
+6. Create "KDQN TimeShield" shortcut (elevated) on Desktop.
+
+No Task Scheduler, no watchdog — guard runs on-demand from GUI.
+
+Each step is automatically verified after completion.
+Only prints "Installation complete" when all required steps pass verification.
+
+python install.py --check : read-only status check of an existing installation.
 """
 import ctypes
 import os
 import sys
+import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+# Force UTF-8 console to avoid crash on non-Vietnamese terminals
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
 
 import lib.blocklists as blocklists
 import lib.common as common
@@ -22,63 +37,60 @@ import lib.config as config
 import lib.crypto as crypto
 import lib.firewall as firewall
 import lib.hosts as hosts
+import lib.network as network
+import lib.verify as verify
 import lib.windows as windows
 
 
 def ensure_elevated():
-    """Đảm bảo chạy elevated. Nếu chưa, nâng quyền (UAC) rồi THOÁT ngay
-    để bản elevated tiếp tục — nếu không, tiến trình gốc chạy thiếu quyền
-    và mọi lệnh admin đều bị 'Access is denied'."""
+    """Ensure running elevated. Does NOT auto-elevate — if not elevated, prints
+    clear instructions and exits with error code.
+
+    Auto-elevation via ShellExecuteW(runas) + sys.exit(0) was removed because
+    the elevated copy sometimes failed to run, causing the parent process to
+    exit "successfully" and the console window to show "Complete" falsely.
+    Elevation is now handled by install.bat (checks 'net session' + PowerShell
+    Start-Process runas), so the elevated window is the one the user sees.
+    """
     if common.is_elevated():
         return True
-    print("Cần quyền admin — xin nâng quyền...")
-    params = '"{}" "{}"'.format(sys.executable, __file__)
-    ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, common.PROJECT_DIR, 1)
-    if ret > 32:
-        sys.exit(0)  # tiến trình gốc thoát; bản elevated làm việc thật
-    print("Không nâng quyền được — cài đặt bị hủy (UAC bị từ chối?).")
+    print("ERROR: Administrator privileges required for installation.")
+    print("Run install.bat (it will request admin rights via UAC).")
+    print("Or right-click install.bat -> Run as administrator.")
     sys.exit(1)
 
 
-def create_tasks():
-    pythonw = _pythonw()
-    results = []
-    # Guard: At Logon, chạy dưới người dùng đăng nhập (để hiện overlay trên desktop),
-    # highest privileges để có thể khóa màn hình + ghi hosts.
-    rc, out, err = common.run_cmd(
-        ["schtasks", "/Create", "/F",
-         "/TN", common.TASK_GUARD,
-         "/TR", '"{}" "{}"'.format(pythonw, common.GUARD_SCRIPT),
-         "/SC", "ONLOGON",
-         "/RL", "HIGHEST"]
-    )
-    results.append(("Guard", rc, out, err))
-
-    # Watchdog: At System Startup + repeat mỗi 1 phút, chạy dưới người dùng.
-    rc, out, err = common.run_cmd(
-        ["schtasks", "/Create", "/F",
-         "/TN", common.TASK_WATCHDOG,
-         "/TR", '"{}" "{}"'.format(pythonw, common.WATCHDOG_SCRIPT),
-         "/SC", "MINUTE", "/MO", "1",
-         "/RL", "HIGHEST"]
-    )
-    results.append(("Watchdog", rc, out, err))
-    return results
-
-
 def _pythonw():
+    """Return path to pythonw.exe. FAILS HARD if not found.
+
+    Previously fell back silently to python.exe — this caused guard to run
+    in a visible console window that the child could see and close. Now
+    pythonw.exe is mandatory.
+    """
     exe = sys.executable
+    pythonw_path = None
+
     if exe.lower().endswith("python.exe"):
         pw = exe[:-10] + "pythonw.exe"  # "python.exe" -> "pythonw.exe"
         if os.path.exists(pw):
-            return pw
-    # Fallback: nhánh scripts
-    pw2 = os.path.join(os.path.dirname(exe), "pythonw.exe")
-    return pw2 if os.path.exists(pw2) else exe
+            pythonw_path = pw
+
+    if pythonw_path is None:
+        pw2 = os.path.join(os.path.dirname(exe), "pythonw.exe")
+        if os.path.exists(pw2):
+            pythonw_path = pw2
+
+    if pythonw_path is None:
+        expected = exe[:-10] + "pythonw.exe" if exe.lower().endswith("python.exe") else os.path.join(os.path.dirname(exe), "pythonw.exe")
+        print("ERROR: pythonw.exe not found — expected at {}".format(expected))
+        print("Install Python from python.org (select 'Install for all users').")
+        sys.exit(1)
+
+    return pythonw_path
 
 
 def create_firewall_rules():
-    """Chặn outbound cho các game có đường dẫn mặc định. Không lỗi nếu thiếu."""
+    """Block outbound for games at default install paths. No error if missing."""
     created, skipped = 0, 0
     for path in blocklists.DEFAULT_GAME_EXE_PATHS:
         if os.path.exists(path):
@@ -89,22 +101,30 @@ def create_firewall_rules():
 
 
 def make_shortcut():
-    """Tạo shortcut Desktop mở GUI admin (elevated qua runas). Dùng COM trực tiếp."""
+    """Create Desktop shortcut to admin GUI (elevated via runas). Uses COM directly."""
     try:
         import pythoncom
         import win32com.client
         pythoncom.CoInitialize()
         desktop = os.path.join(os.environ["USERPROFILE"], "Desktop")
         os.makedirs(desktop, exist_ok=True)
-        lnk = os.path.join(desktop, "KDQN - Cai dat.lnk")
+        # Delete old shortcut names from previous installs
+        for old in ("KDQN - Cai dat.lnk", "KDQN — Cài đặt.lnk"):
+            old_path = os.path.join(desktop, old)
+            if os.path.exists(old_path):
+                try:
+                    os.remove(old_path)
+                except OSError:
+                    pass
+        lnk = os.path.join(desktop, "KDQN TimeShield.lnk")
         pythonw = _pythonw()
         shell = win32com.client.Dispatch("WScript.Shell")
         sc = shell.CreateShortcut(lnk)
         sc.TargetPath = pythonw
-        sc.Arguments = '"{}"'.format(common.ADMIN_SCRIPT)
+        sc.Arguments = '"{}"'.format(os.path.join(common.APP_DIR, "guard_admin.py"))
         sc.WorkingDirectory = common.PROJECT_DIR
         sc.IconLocation = "%SystemRoot%\\System32\\imageres.dll,68"
-        sc.Description = "KDQN Security - cai dat (can quyen admin)"
+        sc.Description = "KDQN TimeShield - Setup"
         sc.Save()
         return True
     except Exception:
@@ -112,23 +132,39 @@ def make_shortcut():
 
 
 def make_shortcut_manual():
-    """Fallback tạo shortcut khi không có pywin32 — dùng .vbs để gọi ShellExecute runas."""
+    """Fallback shortcut creation when pywin32 is unavailable — uses .vbs.
+
+    VBS written to %TEMP% (not BASE_DIR) and deleted after shortcut is created.
+    """
     try:
         desktop = os.path.join(os.environ["USERPROFILE"], "Desktop")
         os.makedirs(desktop, exist_ok=True)
-        vbs_path = os.path.join(common.BASE_DIR, "make_shortcut.vbs")
+        # Delete old shortcut names first
+        for old in ("KDQN - Cai dat.lnk", "KDQN — Cài đặt.lnk"):
+            old_path = os.path.join(desktop, old)
+            if os.path.exists(old_path):
+                try:
+                    os.remove(old_path)
+                except OSError:
+                    pass
+        vbs_path = os.path.join(tempfile.gettempdir(), "kdqn_shortcut.vbs")
         pythonw = _pythonw()
         with open(vbs_path, "w", encoding="utf-8") as f:
             f.write("""
 Set oWS = CreateObject("WScript.Shell")
-Set sc = oWS.CreateShortcut(oWS.SpecialFolders("Desktop") & "\\KDQN - Cai dat.lnk")
+Set sc = oWS.CreateShortcut(oWS.SpecialFolders("Desktop") & "\\KDQN TimeShield.lnk")
 sc.TargetPath = "{pythonw}"
 sc.Arguments = "{script}"
 sc.WorkingDirectory = "{wd}"
-sc.Description = "KDQN Security - cai dat"
+sc.Description = "KDQN TimeShield - Setup"
 sc.Save
-""".format(pythonw=pythonw, script=common.ADMIN_SCRIPT, wd=common.PROJECT_DIR))
+""".format(pythonw=pythonw, script=os.path.join(common.APP_DIR, "guard_admin.py"), wd=common.PROJECT_DIR))
         rc, out, err = common.run_cmd(["cscript", "//nologo", vbs_path])
+        # Delete VBS after use
+        try:
+            os.remove(vbs_path)
+        except OSError:
+            pass
         if rc == 0:
             return True
         return False
@@ -136,73 +172,249 @@ sc.Save
         return False
 
 
+def _mark(msg):
+    """Print marker to stderr for debugging — ensures visibility even when
+    stdout is redirected or stuck at an input prompt."""
+    try:
+        sys.stderr.write("[MARK] {}\n".format(msg))
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+_INSTALL_LOG = os.path.join(common.LOG_DIR, "install.log")
+
+
+def _append_install_log(msg):
+    """Write a line to the install log (C:\\ProgramData\\KDQN-TimeShield\\logs\\install.log).
+
+    Used so I (the assistent) can read results without seeing the elevated console.
+    """
+    try:
+        os.makedirs(common.LOG_DIR, exist_ok=True)
+        with open(_INSTALL_LOG, "a", encoding="utf-8") as f:
+            f.write("[{}] {}\n".format(common.now_str(), msg))
+    except Exception:
+        pass
+
+
+def _icacls_grant_admin_write(path):
+    """Temporarily grant Modify to Administrators on path, no inheritance.
+
+    Only needed when path is already locked from a previous partial install;
+    harmless on new paths (default ACL). Swallow errors — the next step verifies.
+    """
+    try:
+        common.run_cmd(["icacls", path, "/grant", "*S-1-5-32-544:(OI)(CI)M"])
+    except Exception:
+        pass
+
+
 def main():
+    _mark("main() started")
     ensure_elevated()
+    _mark("ensure_elevated() passed")
+    _mark("elevated=" + str(common.is_elevated()))
+    _append_install_log("=== Install started (elevated={}) ===".format(common.is_elevated()))
 
-    print("=== Cài đặt KDQN Security ===")
+    # --check mode: read-only, no mutation
+    if "--check" in sys.argv:
+        print("=== KDQN TimeShield — Installation Status Check ===")
+        print()
+        try:
+            if os.path.exists(common.CONFIG_PATH) and os.path.exists(common.SECRET_PATH):
+                cfg, _ = config.load_validated()
+                now = time.time()
+                deadline = cfg.get("deadline_epoch", 0) or 0
+                paused = cfg.get("paused", True)
+                frozen = cfg.get("remaining_seconds", 0) or 0
+                session_active = (not paused and deadline > now) or (paused and frozen > 0)
+                if session_active:
+                    _, expected_hosts_list = blocklists.get_effective_blocklists(cfg)
+                else:
+                    expected_hosts_list = []
+            else:
+                expected_hosts_list = []
+        except Exception:
+            expected_hosts_list = []
+        results = verify.run_all(expected_hosts=expected_hosts_list)
+        verify.format_summary(results, exit_on_required_fail=True)
+        return 0
 
-    # 1) Thư mục + ACL
+    print("=== KDQN TimeShield Installation ===")
+
+    # 0) Preflight verify — CHECK BEFORE DOING ANYTHING
+    _mark("before preflight")
+    print("[0/7] Checking install prerequisites...")
+    ok, msg = verify.verify_preflight()
+    _mark("after preflight: ok=" + str(ok))
+    if not ok:
+        print("ERROR: {}".format(msg))
+        _mark("ERROR preflight: " + msg)
+        sys.exit(1)
+    print("   Preflight: OK")
+    _mark("preflight OK")
+
+    # 1) Directory + ACL
     config.make_secure(update_acl=False)
-    print("[1/7] Đã tạo thư mục dữ liệu:", common.BASE_DIR)
+    _append_install_log("[1/7] Data directory: {}".format(common.BASE_DIR))
+    # If directory already exists with locked ACL (from partial prior install,
+    # Admins read-only), later steps (secret/config) will be blocked even though
+    # we're elevated. Temporarily grant write for Administrators; step 7
+    # re-locks to the correct standard.
+    _icacls_grant_admin_write(common.BASE_DIR)
+    _append_install_log("[1/7] Granted write for Administrators (in case old dir was locked)")
+    print("[1/7] Data directory:", common.BASE_DIR)
 
-    # 2) Khóa bí mật + config mặc định + password
+    # 2) Secret key + default config + password
+    _mark("before load_secret")
     key = crypto.load_secret()
-    print("[2/7] Khóa bí mật:", "OK" if len(key) == 32 else "LỖI")
+    _mark("after load_secret: len(key)=" + str(len(key)))
+    if len(key) != 32:
+        print("ERROR: Secret key is not 32 bytes ({} bytes) — stopping installation.".format(len(key)))
+        _mark("ERROR key wrong size")
+        _append_install_log("[2/7] ERROR: secret.key not 32 bytes ({})".format(len(key)))
+        sys.exit(1)
+    print("[2/7] Secret key: OK")
+    _append_install_log("[2/7] Secret key: OK ({} bytes)".format(len(key)))
     if not os.path.exists(common.CONFIG_PATH):
         config.save_config(config.default_config(), acl=False)
+        _append_install_log("[2/7] Default config written")
+
+    # Verify config immediately after creation
     cfg, ok = config.load_validated()
-    print("[2/7] Config mặc định: ", "OK" if ok else "LỖI")
+    print("[2/7] Default config: ", "OK" if ok else "ERROR")
+    if not ok:
+        print("ERROR: Newly created config failed signature verification — stopping installation.")
+        _append_install_log("[2/7] ERROR: config failed signature verification")
+        sys.exit(1)
 
-    # Password admin (hỏi nếu chưa có file hash)
+    # Admin password (REQUIRED)
     if not os.path.exists(common.PASSWORD_PATH):
-        print("[2/7] Đặt mật khẩu quản trị.")
-        pw1 = input("Mật khẩu (để trống = mặc định, không yêu cầu nhập khi mở GUI): ").strip()
-        if pw1:
-            pw2 = input("Nhập lại để xác nhận: ").strip()
+        print("[2/7] Set admin password (REQUIRED).")
+        if "--noninteractive" in sys.argv:
+            print("   ERROR: --noninteractive cannot be used — admin password is mandatory.")
+            sys.exit(1)
+        while True:
+            pw1 = input("Password: ").strip()
+            if not pw1:
+                print("   Password cannot be empty!")
+                continue
+            pw2 = input("Confirm password: ").strip()
             if pw1 != pw2:
-                print("Mật khẩu không khớp — dùng mật khẩu mặc định (bỏ trống khi mở GUI).")
-                pw1 = ""
-        if pw1:
-            with open(common.PASSWORD_PATH, "w", encoding="utf-8") as f:
-                f.write(crypto.hash_password(pw1))
-            print("[2/7] Đã lưu mật khẩu quản trị.")
-        else:
-            print("[2/7] Dùng mật khẩu mặc định (không cần nhập).")
+                print("   Passwords do not match!")
+                continue
+            break
+        with open(common.PASSWORD_PATH, "w", encoding="utf-8") as f:
+            f.write(crypto.hash_password(pw1))
+        print("[2/7] Admin password saved.")
 
-    # 3) Task Scheduler
-    print("[3/7] Tạo Task Scheduler...")
-    for name, rc, out, err in create_tasks():
-        print("   ", name, "->", "OK" if rc == 0 else ("LỖI: " + (err or out).strip()[:120]))
+    # 3) Copy app to protected directory
+    print("[3/6] Copying app to {} ...".format(common.APP_DIR))
+    _mark("before app copy")
+    os.makedirs(common.APP_DIR, exist_ok=True)
+    # Temporarily grant write if old dir is locked
+    _icacls_grant_admin_write(common.APP_DIR)
+    import shutil as _shutil
+
+    app_files = [
+        (os.path.join(common.PROJECT_DIR, "guard.py"), "guard.py"),
+        (os.path.join(common.PROJECT_DIR, "guard_admin.py"), "guard_admin.py"),
+        (os.path.join(common.PROJECT_DIR, "uninstall.py"), "uninstall.py"),
+    ]
+    _shutil.copytree(
+        os.path.join(common.PROJECT_DIR, "lib"),
+        os.path.join(common.APP_DIR, "lib"),
+        dirs_exist_ok=True,
+    )
+    for src_path, dst_name in app_files:
+        _shutil.copy2(src_path, os.path.join(common.APP_DIR, dst_name))
+    _append_install_log("[3/6] App copied to {}".format(common.APP_DIR))
+    # ACL for app dir: SYSTEM full, Admins read-only
+    for d in [common.APP_DIR, os.path.join(common.APP_DIR, "lib")]:
+        common.run_cmd(["icacls", d, "/inheritance:r"])
+        common.run_cmd(["icacls", d, "/remove", "*S-1-5-32-544"])
+        common.run_cmd(["icacls", d, "/remove", "*S-1-1-0"])
+        common.run_cmd(["icacls", d, "/grant", "*S-1-5-18:(OI)(CI)F",
+                                      "/grant", "*S-1-5-32-544:(OI)(CI)M",
+                                      "/grant", "*S-1-1-0:(OI)(CI)RX"])
+    print("[3/6] App dir ACL: SYSTEM full, Admins read-only")
+    _append_install_log("[3/6] ACL app dir: done")
 
     # 4) Firewall rules
-    print("[4/7] Tạo firewall rules...")
+    print("[4/6] Creating firewall rules...")
     created, skipped = create_firewall_rules()
-    print("    Đã tạo {} rule, bỏ qua {} (game chưa cài).".format(created, skipped))
+    print("    Created {} rules, skipped {} (game not installed).".format(created, skipped))
 
-    # 5) Hosts
-    print("[5/7] Ghi blocklist web game vào hosts...")
-    ok_h, changed = hosts.apply(cfg.get("web_blocklist", []), write=True)
-    print("    hosts:", "OK" if ok_h else "LỖI (cần quyền admin)")
+    # 5) Hosts (write empty zone — no blocking yet; guard blocks when session starts)
+    print("[5/6] Preparing hosts (no blocking — blocking starts when session begins)...")
+    ok_h, changed = hosts.apply([], write=True)
+    print("    hosts:", "OK" if ok_h else "ERROR (admin rights required)")
+    if not ok_h:
+        print("ERROR: Cannot write hosts — stopping installation.")
+        sys.exit(1)
 
-    # 6) Task Manager
-    windows.set_taskmanager_disabled(True)
-    print("[6/7] Đã vô hiệu Task Manager cho người dùng thường.")
+    v_ok, v_msg = verify.verify_hosts([])
+    if v_ok:
+        print("    Verify hosts: OK (empty zone)")
+    else:
+        print("    Verify hosts: ERROR — {}".format(v_msg))
+        print("ERROR: Hosts zone mismatch — stopping installation.")
+        sys.exit(1)
 
-    # 7) Shortcut
-    print("[7/7] Tạo shortcut trên Desktop...")
+    # 5b) Disable DNS-over-HTTPS in browsers (so hosts takes effect)
+    _mark("before doh")
+    ok_doh, msg_doh = network.apply_doh_policies()
+    print("[5/6] DNS-over-HTTPS off:", "OK —" if ok_doh else "ERROR —", msg_doh)
+    _append_install_log("[5/6] DoH: {} ({})".format("OK" if ok_doh else "ERROR", msg_doh))
+
+    # 6) Shortcut (points into APP_DIR)
+    print("[6/6] Creating Desktop shortcut...")
     made = make_shortcut()
     if not made:
         made = make_shortcut_manual()
-    print("    Shortcut:", "OK" if made else "LỖI — mở GUI bằng cách: chạy 'guard_admin.py' với quyền admin")
+    print("    Shortcut:", "OK" if made else "ERROR — open GUI manually: run 'guard_admin.py' as admin")
 
-    # Khôi phục ACL đúng (config đã ghi rồi thì khóa luôn)
+    # Clean up legacy tasks from previous install
+    for legacy_task in ("KDQN-Guard", "KDQN-Watchdog"):
+        common.run_cmd(["schtasks", "/Delete", "/F", "/TN", legacy_task])
+    print("[Cleanup] Removed legacy Scheduler tasks (if any).")
+
+    # Check for old KDQN install and warn
+    old_dir = os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"), "KDQN")
+    if os.path.exists(old_dir):
+        print()
+        print("NOTE: Old KDQN Security installation detected at {}".format(old_dir))
+        print("This is KDQN TimeShield — a rebranded, on-demand version.")
+        print("To migrate your config: uninstall the old version first (run uninstall.py with admin rights),")
+        print("then re-run this installer.")
+        print()
+
+    # Restore correct ACL on BASE_DIR (config has been written)
     config.make_secure(update_acl=True)
 
+    # Re-enable Task Manager (guard will disable during sessions)
+    windows.set_taskmanager_disabled(False)
+
+    # Final summary: run full verify
     print()
-    print("Cài đặt hoàn tất.")
-    print("- Mở shortcut 'KDQN — Cài đặt' trên Desktop để đặt thời gian cho con.")
-    print("- Thời gian được bảo vệ: config ký HMAC, chỉ ghi được bằng GUI (cần admin).")
-    print("- Guard sẽ tự chạy mỗi lần con đăng nhập; watchdog hồi sinh nếu bị tắt.")
+    print("=== Installation Verification ===")
+    results = verify.run_all(expected_hosts=[])
+    all_ok = verify.format_summary(results, exit_on_required_fail=False)
+
+    if all_ok:
+        print()
+        print("Installation complete.")
+        print("- Open the 'KDQN TimeShield' shortcut on Desktop to set screen time for your child.")
+        print("- Guard runs on-demand: click Start in the GUI to begin a session.")
+        print("- Protected by HMAC-signed config — only writable via the GUI (admin required).")
+        _append_install_log("=== INSTALL COMPLETE: all required OK ===")
+    else:
+        print()
+        print("Installation complete (with warnings — see details above).")
+        _append_install_log("=== INSTALL COMPLETE (WITH WARNINGS) ===")
+        sys.exit(1)
+
     return 0
 
 

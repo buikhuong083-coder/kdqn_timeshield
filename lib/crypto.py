@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Mã hóa: HMAC-SHA256 cho config, khóa bí mật, hash password.
+"""Crypto: HMAC-SHA256 for config signing, secret key, password hashing.
 
-- Khóa bí mật (secret.key): sinh ngẫu nhiên lúc cài đặt. Guard dùng nó để xác
-  thực chữ ký config — nếu config bị chỉnh sửa trái phép, chữ ký không khớp.
-- Password admin: chỉ lưu hash SHA-256 (kèm muối), không lưu bản rõ.
+- Secret key (secret.key): generated randomly at install time. Guard uses it
+  to verify config signatures — if config is tampered, the signature won't match.
+- Admin password: only the SHA-256 hash is stored (with salt), never plaintext.
 """
 import hashlib
 import hmac
@@ -19,7 +19,7 @@ def generate_secret() -> bytes:
 
 
 def load_secret(path=None) -> bytes:
-    """Đọc khóa bí mật. Nếu chưa tồn tại, sinh mới và ghi ra."""
+    """Read the secret key. If it doesn't exist, generate and write a new one."""
     path = path or common.SECRET_PATH
     try:
         with open(path, "rb") as f:
@@ -36,13 +36,13 @@ def load_secret(path=None) -> bytes:
 
 
 def sign(data: dict, key: bytes) -> str:
-    """Ký dict config bằng HMAC-SHA256 (không gồm trường 'signature')."""
+    """Sign a config dict with HMAC-SHA256 (excluding 'signature' field)."""
     payload = json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return hmac.new(key, payload, hashlib.sha256).hexdigest()
 
 
 def verify(data: dict, key: bytes) -> bool:
-    """Kiểm tra chữ ký của dict config. False nếu thiếu/sai chữ ký."""
+    """Verify the HMAC signature of a config dict. False if missing/wrong."""
     sig = data.get("signature", "")
     if not isinstance(sig, str) or not sig:
         return False
@@ -51,14 +51,14 @@ def verify(data: dict, key: bytes) -> bool:
 
 
 def hash_password(password: str) -> str:
-    """Băm password admin: salt 16 byte + SHA-256, định dạng hex."""
+    """Hash admin password: 16-byte salt + SHA-256, hex format."""
     salt = secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120_000)
     return "{}${}".format(salt.hex(), digest.hex())
 
 
 def verify_password(password: str, stored: str) -> bool:
-    """So sánh password bản rõ với hash lưu trữ."""
+    """Compare plaintext password against stored hash."""
     try:
         salt_hex, digest_hex = stored.split("$", 1)
         salt = bytes.fromhex(salt_hex)
@@ -69,16 +69,16 @@ def verify_password(password: str, stored: str) -> bool:
 
 
 def _selftest():
-    """Chạy thử: sign/verify + phát hiện chỉnh sửa + password hash."""
+    """Self-test: sign/verify + tamper detection + password hash."""
     key = generate_secret()
     data = {"remaining_seconds": 3600, "deadline_epoch": 0}
     signed = dict(data, signature=sign(data, key))
     assert verify(signed, key), "verify should pass"
     tampered = dict(signed, remaining_seconds=9999)
     assert not verify(tampered, key), "tampered config must fail"
-    h = hash_password("matkhau")
-    assert verify_password("matkhau", h)
-    assert not verify_password("sai", h)
+    h = hash_password("password123")
+    assert verify_password("password123", h)
+    assert not verify_password("wrong", h)
     print("crypto self-test: OK")
 
 
