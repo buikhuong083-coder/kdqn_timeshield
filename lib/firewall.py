@@ -41,22 +41,40 @@ def add_block(program_path, display_name):
 def remove_block(display_name):
     """Remove block rule by display name. Returns (ok, message)."""
     name = rule_name(display_name)
-    rc, out, err = common.run_cmd(["netsh", "advfirewall", "firewall", "delete", "rule", "name=" + name])
+    return remove_block_by_full_name(name)
+
+
+def remove_block_by_full_name(rule_name_full):
+    """Remove block rule by its full rule name (already includes prefix).
+    Returns (ok, message). Used by uninstall to iterate list_blocked() output.
+    """
+    rc, out, err = common.run_cmd(
+        ["netsh", "advfirewall", "firewall", "delete", "rule", "name=" + rule_name_full]
+    )
     if rc == 0:
-        return True, "unblocked: {}".format(display_name)
+        return True, "unblocked: {}".format(rule_name_full)
     return False, (err or out or "netsh error").strip()
 
 
 def list_blocked():
-    """List existing KDQN-TimeShield rules (program paths)."""
+    """List existing KDQN-TimeShield rule NAMES (not program paths).
+
+    Note: 'netsh advfirewall firewall show rule name=<prefix>all' is NOT a
+    wildcard match — it looks for a rule literally named '<prefix>all', which
+    does not exist. We must show ALL rules and filter by Name prefix.
+    Returns a list of rule names (e.g. ['KDQN-TimeShield-Steam', ...]).
+    """
     rc, out, _ = common.run_cmd(
-        ["netsh", "advfirewall", "firewall", "show", "rule", "name=" + _PREFIX + "all", "verbose"]
+        ["netsh", "advfirewall", "firewall", "show", "rule", "name=all"],
+        timeout=20,
     )
     if rc != 0:
         return []
-    programs = []
+    rule_names = []
     for line in out.splitlines():
-        m = re.match(r"\s*Program:\s+(.+)$", line)
-        if m:
-            programs.append(m.group(1).strip())
-    return programs
+        line = line.strip()
+        if line.lower().startswith("rule name:"):
+            name = line.split(":", 1)[1].strip()
+            if name.startswith(_PREFIX):
+                rule_names.append(name)
+    return rule_names

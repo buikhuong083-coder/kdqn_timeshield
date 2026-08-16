@@ -26,6 +26,9 @@ import lib.config as config
 import lib.hosts as hosts
 import lib.firewall as firewall
 
+# For verify_guard_pid
+import lib.windows as windows
+
 _ALL_REQUIRED = {"preflight", "config", "hosts"}
 
 
@@ -309,34 +312,60 @@ def verify_shortcut():
 
 
 def verify_taskmgr():
-    """Check Task Manager is disabled for standard users.
+    """Check Task Manager is disabled via HKLM policy (system-wide).
 
     Advisory. Returns (ok, message).
-    Reads registry: HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System
+    Reads registry: HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System
     → DisableTaskMgr == 1.
+
+    Note: this policy lives in HKLM (requires admin to modify), not HKCU
+    (which a non-elevated user can edit). A child without admin rights cannot
+    bypass it by deleting the value.
     """
     try:
         import winreg
         key = winreg.OpenKey(
-            winreg.HKEY_CURRENT_USER,
+            winreg.HKEY_LOCAL_MACHINE,
             r"Software\Microsoft\Windows\CurrentVersion\Policies\System",
         )
         try:
             value, _ = winreg.QueryValueEx(key, "DisableTaskMgr")
             if value == 1:
-                return True, "Task Manager is disabled (DisableTaskMgr=1)"
+                return True, "Task Manager is disabled (HKLM DisableTaskMgr=1)"
             else:
                 return False, "Task Manager is NOT disabled (DisableTaskMgr={})".format(value)
         except FileNotFoundError:
-            return False, "DisableTaskMgr not set (key does not exist)"
+            return False, "DisableTaskMgr not set (value does not exist in HKLM)"
         finally:
             winreg.CloseKey(key)
     except FileNotFoundError:
-        return False, "Registry key Policies\\System does not exist"
+        return False, "Registry key HKLM\\Policies\\System does not exist"
     except ImportError:
         return False, "Cannot import winreg (not running on Windows?)"
     except Exception as e:
-        return False, "Error checking Task Manager registry: {}".format(e)
+        return False, "Error checking Task Manager registry (HKLM): {}".format(e)
+
+
+def verify_guard_pid():
+    """Check guard PID file points to a live guard process (advisory).
+
+    Returns (ok, message). A stale PID file that references a non-guard process
+    or a dead process means guard_admin._kill_guard may kill nothing or, worse,
+    an unrelated process. Note: _kill_guard already uses windows.is_pid_guard to
+    refuse killing non-guard PIDs; this check is purely diagnostic.
+    """
+    if not os.path.exists(common.GUARD_PID_FILE):
+        return True, "guard.pid not present (guard not running)"
+    try:
+        with open(common.GUARD_PID_FILE, "r") as f:
+            pid = f.read().strip()
+    except Exception as e:
+        return False, "guard.pid exists but cannot read: {}".format(e)
+    if not pid:
+        return False, "guard.pid is empty (stale)"
+    if not windows.is_pid_guard(pid):
+        return False, "guard.pid ({}) is stale (not a live guard process)".format(pid)
+    return True, "guard.pid ({}) points to a live guard process".format(pid)
 
 
 def run_all(expected_hosts=None):
@@ -375,6 +404,7 @@ def run_all(expected_hosts=None):
     results["firewall"] = verify_firewall()
     results["shortcut"] = verify_shortcut()
     results["taskmgr"] = verify_taskmgr()
+    results["guard_pid"] = verify_guard_pid()
 
     return results
 
@@ -454,6 +484,14 @@ def format_summary(results, exit_on_required_fail=True):
     else:
         print("  [WARNING] TaskMgr: {}".format(msg))
         advisory_fail.append("taskmgr: {}".format(msg))
+
+    # 9) guard.pid (advisory)
+    ok, msg = results.get("guard_pid", (False, "not run"))
+    if ok:
+        print("  [OK]      Guard PID: {}".format(msg))
+    else:
+        print("  [WARNING] Guard PID: {}".format(msg))
+        advisory_fail.append("guard_pid: {}".format(msg))
 
     print()
     if required_fail:

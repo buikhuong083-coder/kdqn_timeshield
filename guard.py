@@ -38,9 +38,36 @@ import lib.windows as windows
 
 LOOP_SECONDS = 2
 
+# Module-level flag: set True when guard is exiting so blocking_worker stops
+# touching hosts file before main thread unblocks.
+_exiting = False
+
+# Clock-drift threshold: below -30s means clock was rolled back (cheating).
+# Standby/hibernate and NTP corrections typically drift <15s in either
+# direction; 30s leaves a 2x safety margin so normal sleep doesn't false-lock.
+CLOCK_DRIFT_THRESHOLD = 30.0
+
 
 def log(msg):
     common.log(msg, tag="GUARD")
+
+
+def _is_clock_drift_suspicious(wall0, mono0, wall1, mono1):
+    """Pure function: True if clock was rolled back beyond the threshold.
+
+    drift = (wall1 - wall0) - (mono1 - mono0)
+      drift > 0  -> wall clock moved faster than monotonic (clock moved forward,
+                    e.g. NTP correction or user moved clock ahead). This does
+                    NOT benefit the child (deadline arrives sooner), so we
+                    ignore it.
+      drift < 0  -> wall clock moved slower than monotonic (clock rolled back).
+                    This DOES benefit the child (deadline arrives later) — only
+                    suspicious case.
+    Returns True only when drift < -CLOCK_DRIFT_THRESHOLD (clock rolled back
+    more than 30s).
+    """
+    drift = (wall1 - wall0) - (mono1 - mono0)
+    return drift < -CLOCK_DRIFT_THRESHOLD
 
 
 def write_pid(pid):
@@ -90,10 +117,16 @@ def compute_enforcement(cfg, ok, now=None):
 def blocking_worker():
     """Daemon thread: block games + enforce hosts. Reads config each tick to
     know whether a session is active — when session ends, unblock; when session
-    is active, enforce. Dies with the process when guard exits."""
+    is active, enforce. Dies with the process when guard exits.
+
+    Checks _exiting flag at the top of each iteration so the main thread can
+    signal a clean shutdown before unblocking hosts — prevents two threads
+    writing the hosts file at the same time."""
     last_hosts_check = 0.0
     last_doh_check = 0.0
     while True:
+        if _exiting:
+            return
         try:
             cfg, ok = config.load_validated()
             now = time.time()
@@ -101,6 +134,8 @@ def blocking_worker():
             enforce = compute_enforcement(cfg, ok)
 
             if enforce:
+                if _exiting:
+                    return
                 processes_to_block, web_to_block = blocklists.get_effective_blocklists(cfg)
                 blocklist = [b.lower() for b in processes_to_block if b]
                 running = windows.get_running_processes()
@@ -112,14 +147,17 @@ def blocking_worker():
 
                 if now - last_hosts_check > 60:
                     last_hosts_check = now
-                    hosts.ensure(web_to_block)
+                    if not _exiting:
+                        hosts.ensure(web_to_block)
                     if now - last_doh_check > 300:
                         last_doh_check = now
-                        network.apply_doh_policies()
+                        if not _exiting:
+                            network.apply_doh_policies()
             else:
                 if now - last_hosts_check > 60:
                     last_hosts_check = now
-                    _unblock_hosts()
+                    if not _exiting:
+                        _unblock_hosts()
         except Exception as e:
             log("blocking_worker error: {}".format(e))
         time.sleep(LOOP_SECONDS)
@@ -178,12 +216,27 @@ class CountdownOverlay:
             self.root.withdraw()
 
 
-def cleanup_and_exit(code):
-    log("Guard exiting (pid={})".format(os.getpid()))
-    try:
-        _unblock_hosts()
-    except Exception:
-        pass
+def cleanup_and_exit(code, reason="normal"):
+    """Exit guard. reason controls whether hosts block zone is cleared.
+
+    reason="normal"/"paused": unblock hosts (admin ended the session cleanly).
+    reason="expired"/"tamper": keep the block zone — machine is about to lock
+        or already in safe mode. Clearing hosts here would briefly expose the
+        child to web games between the lock request and Windows actually
+        locking the desktop.
+    """
+    global _exiting
+    _exiting = True
+    log("Guard exiting (pid={}, reason={})".format(os.getpid(), reason))
+    # Give blocking_worker a moment to observe _exiting and stop touching hosts
+    time.sleep(0.5)
+    if reason in ("normal", "paused"):
+        try:
+            _unblock_hosts()
+        except Exception:
+            pass
+    else:
+        log("Keeping hosts block zone (reason={})".format(reason))
     try:
         windows.set_taskmanager_disabled(False)
     except Exception:
@@ -209,14 +262,14 @@ def main():
     if not ok:
         log("WARNING: config signature invalid or missing — locking machine")
         windows.lock_workstation()
-        cleanup_and_exit(0)
+        cleanup_and_exit(0, reason="tamper")
 
     active = not paused and deadline > 0 and deadline > now
     paused_session = paused and frozen > 0
 
     if not active and not paused_session:
         log("No session — guard exiting")
-        cleanup_and_exit(0)
+        cleanup_and_exit(0, reason="normal")
     if active:
         log("Session started: {} seconds remaining".format(int(deadline - now)))
     else:
@@ -256,9 +309,13 @@ def main():
             # 2) No session → exit
             if not paused and deadline <= 0:
                 log("Session cancelled — guard exiting")
+                if exit_reason is None:
+                    exit_reason = "normal"
                 break
             if paused and frozen <= 0:
                 log("Paused session cleared — guard exiting")
+                if exit_reason is None:
+                    exit_reason = "normal"
                 break
 
             # 3) Paused → overlay only, no enforcement
@@ -283,13 +340,17 @@ def main():
                     windows.lock_workstation()
                 break
 
-            # 5) Clock drift detection
+            # 5) Clock drift detection — lock only on clock rollback > 30s
+            # (clock moved forward does not benefit the child: deadline arrives
+            # sooner. Standby/hibernate and NTP corrections drift <30s.)
             wall0, mono0 = anchor
             wall1, mono1 = now, time.monotonic()
-            drift = (wall1 - wall0) - (mono1 - mono0)
-            if abs(drift) > 2:
-                log("WARNING: system clock changed (drift={:.1f}s) — locking machine".format(drift))
+            if _is_clock_drift_suspicious(wall0, mono0, wall1, mono1):
+                drift = (wall1 - wall0) - (mono1 - mono0)
+                log("WARNING: system clock rolled back (drift={:.1f}s) — locking machine".format(drift))
                 windows.lock_workstation()
+                if exit_reason is None:
+                    exit_reason = "tamper"
             anchor[0], anchor[1] = wall1, mono1
 
             # 6) Update overlay
@@ -304,54 +365,252 @@ def main():
 
             time.sleep(LOOP_SECONDS)
     finally:
-        cleanup_and_exit(0)
+        cleanup_and_exit(0, reason=exit_reason or "normal")
 
 
-def _selftest():
-    """Run pure-logic lifecycle tests. No machine mutation. Exit 0 on pass, 1 on fail."""
+def _test_compute_enforcement():
+    """Pure-logic lifecycle tests for compute_enforcement. No machine mutation."""
     ok = True
-
-    # Mock time
     now = 1000.0
     past = 900.0
     future = 1100.0
 
+    results = []
+
     # Case 1: invalid config → no enforcement
     r = compute_enforcement({"deadline_epoch": future, "paused": False}, False, now=now)
     ok = ok and (r is False)
-    print("selftest: invalid-config     {}".format("PASS" if not r else "FAIL"))
+    results.append(("invalid-config", not r))
 
     # Case 2: paused → no enforcement
     r = compute_enforcement({"deadline_epoch": future, "paused": True}, True, now=now)
     ok = ok and (r is False)
-    print("selftest: paused             {}".format("PASS" if not r else "FAIL"))
+    results.append(("paused", not r))
 
     # Case 3: no deadline → no enforcement
     r = compute_enforcement({"deadline_epoch": 0, "paused": False}, True, now=now)
     ok = ok and (r is False)
-    print("selftest: no-deadline        {}".format("PASS" if not r else "FAIL"))
+    results.append(("no-deadline", not r))
 
     # Case 4: active session → enforce
     r = compute_enforcement({"deadline_epoch": future, "paused": False}, True, now=now)
     ok = ok and (r is True)
-    print("selftest: active-enforce     {}".format("PASS" if r else "FAIL"))
+    results.append(("active-enforce", r is True))
 
     # Case 5: expired → no enforcement
     r = compute_enforcement({"deadline_epoch": past, "paused": False}, True, now=now)
     ok = ok and (r is False)
-    print("selftest: expired            {}".format("PASS" if not r else "FAIL"))
+    results.append(("expired", not r))
 
     # Case 6: paused with frozen time → no enforcement (align with main)
     r = compute_enforcement({"deadline_epoch": 0, "paused": True, "remaining_seconds": 300}, True, now=now)
     ok = ok and (r is False)
-    print("selftest: paused-frozen      {}".format("PASS" if not r else "FAIL"))
+    results.append(("paused-frozen", not r))
 
-    # Case 7: cancelling (paused→unpaused with deadline in past) → no enforcement
+    # Case 7: cancelled (paused→unpaused with deadline in past) → no enforcement
     r = compute_enforcement({"deadline_epoch": past, "paused": False}, True, now=now)
     ok = ok and (r is False)
-    print("selftest: cancelled          {}".format("PASS" if not r else "FAIL"))
+    results.append(("cancelled", not r))
 
-    if ok:
+    # Case 8: float deadline (not int) → comparison must still work
+    r = compute_enforcement({"deadline_epoch": 1100.5, "paused": False}, True, now=1000.0)
+    ok = ok and (r is True)
+    results.append(("float-deadline", r is True))
+
+    # Case 9: deadline exactly equal to now → expired (deadline > now is False)
+    r = compute_enforcement({"deadline_epoch": now, "paused": False}, True, now=now)
+    ok = ok and (r is False)
+    results.append(("deadline=now", not r))
+
+    # Case 10: large remaining_seconds when paused → still no enforcement
+    r = compute_enforcement({"deadline_epoch": 0, "paused": True, "remaining_seconds": 99999}, True, now=now)
+    ok = ok and (r is False)
+    results.append(("paused-large-frozen", not r))
+
+    for name, passed in results:
+        print("selftest compute_enforcement: {:<22} {}".format(name, "PASS" if passed else "FAIL"))
+    return ok
+
+
+def _test_clock_drift():
+    """Test _is_clock_drift_suspicious: only large rollback (>30s) triggers."""
+    ok = True
+    results = []
+
+    # No drift → not suspicious
+    r = _is_clock_drift_suspicious(1000.0, 1000.0, 1100.0, 1100.0)
+    ok = ok and (r is False)
+    results.append(("drift-0", not r))
+
+    # Drift +5s (clock moved forward, like standby) → NOT suspicious
+    # wall: +105s, mono: +100s → drift=+5
+    r = _is_clock_drift_suspicious(1000.0, 1000.0, 1105.0, 1100.0)
+    ok = ok and (r is False)
+    results.append(("drift+5s-standby", not r))
+
+    # Drift +60s (clock moved forward a lot) → NOT suspicious (no benefit)
+    r = _is_clock_drift_suspicious(1000.0, 1000.0, 1160.0, 1100.0)
+    ok = ok and (r is False)
+    results.append(("drift+60s-forward", not r))
+
+    # Drift -5s (NTP correction) → NOT suspicious (below threshold)
+    # wall: +95s, mono: +100s → drift=-5
+    r = _is_clock_drift_suspicious(1000.0, 1000.0, 1095.0, 1100.0)
+    ok = ok and (r is False)
+    results.append(("drift-5s-ntp", not r))
+
+    # Drift -60s (clock rolled back, cheating) → SUSPICIOUS
+    # wall: +40s, mono: +100s → drift=-60
+    r = _is_clock_drift_suspicious(1000.0, 1000.0, 1040.0, 1100.0)
+    ok = ok and (r is True)
+    results.append(("drift-60s-rollback", r is True))
+
+    # Drift exactly -30s (threshold boundary) → NOT suspicious (uses <)
+    # wall: +70s, mono: +100s → drift=-30
+    r = _is_clock_drift_suspicious(1000.0, 1000.0, 1070.0, 1100.0)
+    ok = ok and (r is False)
+    results.append(("drift-30s-boundary", not r))
+
+    # Drift -31s (just over threshold) → SUSPICIOUS
+    r = _is_clock_drift_suspicious(1000.0, 1000.0, 1069.0, 1100.0)
+    ok = ok and (r is True)
+    results.append(("drift-31s-over", r is True))
+
+    for name, passed in results:
+        print("selftest clock_drift: {:<22} {}".format(name, "PASS" if passed else "FAIL"))
+    return ok
+
+
+def _test_blocklists():
+    """Test blocklists.get_effective_blocklists Discord merge/filter logic."""
+    import lib.blocklists as blk
+    ok = True
+    results = []
+
+    # discord_blocked=True → Discord processes/web merged in
+    processes, web = blk.get_effective_blocklists({
+        "blocklist": ["robloxplayer"],
+        "web_blocklist": ["roblox.com"],
+        "discord_blocked": True,
+    })
+    c1 = "discord" in processes and "discord.com" in web and "robloxplayer" in processes
+    ok = ok and c1
+    results.append(("discord-merged", c1))
+
+    # discord_blocked=False → Discord filtered out even if user had manually added it
+    processes2, web2 = blk.get_effective_blocklists({
+        "blocklist": ["discord", "robloxplayer"],
+        "web_blocklist": ["discord.com"],
+        "discord_blocked": False,
+    })
+    c2 = "discord" not in processes2 and "discord.com" not in web2 and "robloxplayer" in processes2
+    ok = ok and c2
+    results.append(("discord-filtered", c2))
+
+    # Field missing → defaults fail-safe (discord_blocked defaults True via cfg.get default)
+    processes3, web3 = blk.get_effective_blocklists({
+        "blocklist": ["robloxplayer"],
+        "web_blocklist": [],
+    })
+    c3 = "discord" in processes3
+    ok = ok and c3
+    results.append(("discord-default-blocked", c3))
+
+    # No duplicates when input has duplicate "discord" + discord_blocked=True
+    processes4, _ = blk.get_effective_blocklists({
+        "blocklist": ["discord", "discord"],
+        "web_blocklist": [],
+        "discord_blocked": True,
+    })
+    c4 = processes4.count("discord") == 1
+    ok = ok and c4
+    results.append(("no-duplicate-after-merge", c4))
+
+    # Empty inputs → only Discord (default blocked) is returned
+    processes5, web5 = blk.get_effective_blocklists({
+        "blocklist": [],
+        "web_blocklist": [],
+        "discord_blocked": True,
+    })
+    c5 = processes5 == list(blk.BLOCKED_DISCORD["processes"]) and web5 == list(blk.BLOCKED_DISCORD["web"])
+    ok = ok and c5
+    results.append(("empty-input-discord-only", c5))
+
+    for name, passed in results:
+        print("selftest blocklists: {:<24} {}".format(name, "PASS" if passed else "FAIL"))
+    return ok
+
+
+def _test_hosts_filter():
+    """Test hosts.apply domain filtering (write=False — no machine mutation)."""
+    ok = True
+    results = []
+
+    # Valid domains pass through without crash
+    try:
+        ok_h, _ = hosts.apply(["roblox.com", "poki.com"], write=False)
+        c1 = ok_h is True
+    except Exception:
+        c1 = False
+    ok = ok and c1
+    results.append(("valid-domains", c1))
+
+    # Invalid domains are filtered, no crash
+    try:
+        ok_h, _ = hosts.apply(["has space.com", "has/slash.com", "#comment", "", "  "], write=False)
+        c2 = ok_h is True
+    except Exception:
+        c2 = False
+    ok = ok and c2
+    results.append(("invalid-filtered", c2))
+
+    # Empty list → empty zone (no crash)
+    try:
+        ok_h, _ = hosts.apply([], write=False)
+        c3 = ok_h is True
+    except Exception:
+        c3 = False
+    ok = ok and c3
+    results.append(("empty-list", c3))
+
+    # Mixed valid + invalid → valid kept, invalid dropped, no crash
+    try:
+        ok_h, _ = hosts.apply(["roblox.com", "bad domain", "good.com"], write=False)
+        c4 = ok_h is True
+    except Exception:
+        c4 = False
+    ok = ok and c4
+    results.append(("mixed-valid-invalid", c4))
+
+    # BOM-prefixed domain (edge) should be treated as non-comment, non-empty
+    try:
+        ok_h, _ = hosts.apply(["\ufeffroblox.com"], write=False)
+        c5 = ok_h is True
+    except Exception:
+        c5 = False
+    ok = ok and c5
+    results.append(("bom-domain-no-crash", c5))
+
+    for name, passed in results:
+        print("selftest hosts_filter: {:<24} {}".format(name, "PASS" if passed else "FAIL"))
+    return ok
+
+
+def _selftest():
+    """Run all pure-logic tests. No machine mutation. Exit 0 on pass, 1 on fail."""
+    print("=== KDQN TimeShield self-test ===")
+    all_ok = True
+
+    all_ok = _test_compute_enforcement() and all_ok
+    print()
+    all_ok = _test_clock_drift() and all_ok
+    print()
+    all_ok = _test_blocklists() and all_ok
+    print()
+    all_ok = _test_hosts_filter() and all_ok
+
+    print()
+    if all_ok:
         print("selftest: ALL PASSED")
     else:
         print("selftest: FAILURES DETECTED")

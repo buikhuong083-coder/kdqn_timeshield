@@ -148,6 +148,10 @@ def get_effective_blocklists(cfg):
     If cfg.get("discord_blocked", True) = True → merge BLOCKED_DISCORD in.
     If False → filter "discord" out of blocklist (for machines that already have
     "discord" in their signed config blocklist).
+
+    Both branches dedupe the resulting lists to keep entries unique even when
+    the input has duplicates (e.g. user added "discord" while it was already
+    merged in by default).
     """
     processes = list(cfg.get("blocklist", []))
     web = list(cfg.get("web_blocklist", []))
@@ -169,4 +173,19 @@ def get_effective_blocklists(cfg):
                      if p not in BLOCKED_DISCORD["processes"]]
         web = [w for w in web if w not in BLOCKED_DISCORD["web"]]
 
+    # Dedupe while preserving order
+    processes = _dedupe_keep_order(processes)
+    web = _dedupe_keep_order(web)
+
     return processes, web
+
+
+def _dedupe_keep_order(items):
+    """Return the list with duplicates removed, preserving first-seen order."""
+    seen = set()
+    out = []
+    for x in items:
+        if x not in seen:
+            seen.add(x)
+            out.append(x)
+    return out

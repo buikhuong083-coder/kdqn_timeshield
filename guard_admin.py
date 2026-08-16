@@ -31,6 +31,7 @@ from tkinter import messagebox, ttk
 import lib.blocklists as blocklists
 import lib.common as common
 import lib.config as config
+import lib.windows as windows
 
 
 def require_elevated():
@@ -225,12 +226,16 @@ class AdminApp:
             messagebox.showerror("Error", "Could not start guard: {}".format(e))
 
     def _kill_guard(self):
+        # Stale-PID guard: only taskkill if the PID is still alive AND its
+        # command line contains guard.py. After a crash or reboot the OS may
+        # recycle the PID for an unrelated process — never kill that.
         try:
             if os.path.exists(common.GUARD_PID_FILE):
                 with open(common.GUARD_PID_FILE, "r") as f:
                     pid = f.read().strip()
-                if pid:
+                if pid and windows.is_pid_guard(pid):
                     common.run_cmd(["taskkill", "/F", "/PID", pid])
+                # else: stale PID — drop the file without killing anything
         except Exception:
             pass
         try:
@@ -388,6 +393,13 @@ class AdminApp:
     def _do_reset(self):
         self._kill_guard()
         self._save(remaining_seconds=0, deadline_epoch=0, session_started_epoch=0, paused=True)
+        # Unblock hosts directly — guard may have been killed (SIGKILL equivalent)
+        # and never ran cleanup_and_exit, leaving the hosts block zone in place.
+        try:
+            import lib.hosts as _hosts
+            _hosts.apply([], write=True)
+        except Exception:
+            pass
         self._update_time_state()
         messagebox.showinfo("Reset", "Session cleared.")
 
@@ -397,6 +409,14 @@ class AdminApp:
     def _do_pause(self):
         remaining = max(0, int((self.cfg.get("deadline_epoch", 0) or 0) - time.time()))
         self._save(paused=True, remaining_seconds=remaining, deadline_epoch=0)
+        # Paused = admin uses the machine: unblock web immediately so the
+        # parent can browse. Don't rely on guard's blocking_worker, which
+        # only re-reads config every 2s and may lag.
+        try:
+            import lib.hosts as _hosts
+            _hosts.apply([], write=True)
+        except Exception:
+            pass
         self._update_time_state()
         messagebox.showinfo("Paused", "Timer is paused.")
 

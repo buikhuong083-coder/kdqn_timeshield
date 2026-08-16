@@ -47,10 +47,17 @@ def main():
         status = "OK" if rc == 0 else "not found/skipped"
         print("[2] Delete task {} -> {}".format(task, status))
 
-    # 3) Delete firewall rules KDQN-TimeShield-*
-    rc, out, err = common.run_cmd(["netsh", "advfirewall", "firewall", "delete", "rule",
-                                   "name=" + firewall._PREFIX + "all"])
-    print("[3] Delete firewall rules ->", "OK" if rc == 0 else ("ERROR: " + (err or out).strip()[:80]))
+    # 3) Delete all firewall rules matching KDQN-TimeShield-* prefix.
+    #    Old code used 'name=KDQN-TimeShield-all' which netsh treats as a
+    #    literal rule name (not a wildcard) — nothing was deleted. Now we
+    #    list all rules, filter by prefix, and delete each one by full name.
+    rule_names = firewall.list_blocked()
+    deleted = 0
+    for name in rule_names:
+        ok_fw, _ = firewall.remove_block_by_full_name(name)
+        if ok_fw:
+            deleted += 1
+    print("[3] Delete firewall rules -> {} rule(s) removed".format(deleted))
 
     # 4) Hosts: remove KDQN TimeShield block zone
     ok, changed = hosts.apply([], write=True)

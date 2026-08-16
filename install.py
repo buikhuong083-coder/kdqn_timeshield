@@ -127,7 +127,8 @@ def make_shortcut():
         sc.Description = "KDQN TimeShield - Setup"
         sc.Save()
         return True
-    except Exception:
+    except Exception as e:
+        _append_install_log("[6/6] make_shortcut error (COM): {}".format(e))
         return False
 
 
@@ -167,8 +168,10 @@ sc.Save
             pass
         if rc == 0:
             return True
+        _append_install_log("[6/6] make_shortcut_manual error: cscript rc={} stderr={}".format(rc, err.strip()[:200]))
         return False
-    except Exception:
+    except Exception as e:
+        _append_install_log("[6/6] make_shortcut_manual error (VBS): {}".format(e))
         return False
 
 
