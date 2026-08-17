@@ -312,15 +312,12 @@ def verify_shortcut():
 
 
 def verify_taskmgr():
-    """Check Task Manager is disabled via HKLM policy (system-wide).
+    """Check Task Manager policy AND other HKLM session policies (advisory).
 
-    Advisory. Returns (ok, message).
-    Reads registry: HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System
-    → DisableTaskMgr == 1.
-
-    Note: this policy lives in HKLM (requires admin to modify), not HKCU
-    (which a non-elevated user can edit). A child without admin rights cannot
-    bypass it by deleting the value.
+    Returns (ok, message). ok=True when DisableTaskMgr=1 (primary policy).
+    Other policies (DisableRegistryTools, NoDispCPL, DisableControlPanel)
+    are reported in the message but do not affect ok — they are extra
+    hardening, not required for the session to function.
     """
     try:
         import winreg
@@ -328,22 +325,33 @@ def verify_taskmgr():
             winreg.HKEY_LOCAL_MACHINE,
             r"Software\Microsoft\Windows\CurrentVersion\Policies\System",
         )
-        try:
-            value, _ = winreg.QueryValueEx(key, "DisableTaskMgr")
-            if value == 1:
-                return True, "Task Manager is disabled (HKLM DisableTaskMgr=1)"
-            else:
-                return False, "Task Manager is NOT disabled (DisableTaskMgr={})".format(value)
-        except FileNotFoundError:
-            return False, "DisableTaskMgr not set (value does not exist in HKLM)"
-        finally:
-            winreg.CloseKey(key)
+        expected = ["DisableTaskMgr", "DisableRegistryTools", "NoDispCPL", "DisableControlPanel"]
+        found = {}
+        for name in expected:
+            try:
+                val, _ = winreg.QueryValueEx(key, name)
+                found[name] = val
+            except FileNotFoundError:
+                found[name] = None
+        winreg.CloseKey(key)
+        primary_ok = found.get("DisableTaskMgr") == 1
+        secondary = {n: (v == 1) for n, v in found.items() if n != "DisableTaskMgr"}
+        sec_count = sum(1 for v in secondary.values() if v)
+        sec_total = len(secondary)
+        msg = "TaskMgr={} (primary), secondary policies {}/{} set (RegistryTools={}, NoDispCPL={}, ControlPanel={})".format(
+            "disabled" if primary_ok else "ENABLED",
+            sec_count, sec_total,
+            "blocked" if secondary.get("DisableRegistryTools") else "open",
+            "blocked" if secondary.get("NoDispCPL") else "open",
+            "blocked" if secondary.get("DisableControlPanel") else "open",
+        )
+        return primary_ok, msg
     except FileNotFoundError:
         return False, "Registry key HKLM\\Policies\\System does not exist"
     except ImportError:
         return False, "Cannot import winreg (not running on Windows?)"
     except Exception as e:
-        return False, "Error checking Task Manager registry (HKLM): {}".format(e)
+        return False, "Error checking session policies (HKLM): {}".format(e)
 
 
 def verify_guard_pid():
@@ -477,13 +485,13 @@ def format_summary(results, exit_on_required_fail=True):
         print("  [WARNING] Shortcut: {}".format(msg))
         advisory_fail.append("shortcut: {}".format(msg))
 
-    # 8) TaskMgr (advisory)
+    # 8) TaskMgr + session policies (advisory)
     ok, msg = results.get("taskmgr", (False, "not run"))
     if ok:
-        print("  [OK]      TaskMgr: {}".format(msg))
+        print("  [OK]      Session policies: {}".format(msg))
     else:
-        print("  [WARNING] TaskMgr: {}".format(msg))
-        advisory_fail.append("taskmgr: {}".format(msg))
+        print("  [WARNING] Session policies: {}".format(msg))
+        advisory_fail.append("session_policies: {}".format(msg))
 
     # 9) guard.pid (advisory)
     ok, msg = results.get("guard_pid", (False, "not run"))

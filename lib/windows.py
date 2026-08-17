@@ -86,25 +86,62 @@ def is_pid_guard(pid):
     return "guard.py" in (out2 or "").lower()
 
 
-def set_taskmanager_disabled(disable=True):
-    """Enable/disable the Task Manager policy in the registry (HKLM).
+# HKLM policies enforced during a session to block the child from common
+# bypass tools. All values are REG_DWORD (1 = block, 0 = unblock).
+# HKLM (not HKCU) because HKLM requires admin to modify — a non-elevated
+# child sharing the admin account but without the UAC password cannot
+# delete these values via regedit.
+_SESSION_POLICIES = [
+    ("DisableTaskMgr",        "Block Task Manager (kill guard)"),
+    ("DisableRegistryTools",  "Block regedit (delete policies)"),
+    ("NoDispCPL",             "Block Display Settings"),
+    ("DisableControlPanel",   "Block Control Panel / Settings Date&Time"),
+]
 
-    Uses HKEY_LOCAL_MACHINE (system-wide) instead of HKEY_CURRENT_USER:
-    HKLM requires Administrator rights to modify, so a non-elevated child
-    cannot bypass it by deleting the value with regedit — even if they share
-    the admin account but do not know the UAC password.
+
+def set_session_policies(disable=True):
+    """Apply or remove all HKLM session policies during a guard session.
+
+    disable=True  -> set all values to 1 (block child from bypass tools).
+    disable=False -> set all values to 0 (restore normal Windows behavior),
+                     called when guard exits cleanly.
+
+    Returns (ok_count, fail_count). Failures are logged but do not stop the
+    session — a single missing policy is a soft failure (child tries Task
+    Manager and it still opens, but other policies still hold).
     """
     import winreg
     val = 1 if disable else 0
+    ok_count = 0
+    fail_count = 0
     try:
         key = winreg.CreateKeyEx(
             winreg.HKEY_LOCAL_MACHINE,
             r"Software\Microsoft\Windows\CurrentVersion\Policies\System",
-            0,
-            winreg.KEY_SET_VALUE,
+            0, winreg.KEY_SET_VALUE,
         )
-        winreg.SetValueEx(key, "DisableTaskMgr", 0, winreg.REG_DWORD, val)
+    except Exception as e:
+        common.log("set_session_policies: cannot open HKLM key: {}".format(e), tag="WIN")
+        return 0, len(_SESSION_POLICIES)
+    try:
+        for value_name, _desc in _SESSION_POLICIES:
+            try:
+                winreg.SetValueEx(key, value_name, 0, winreg.REG_DWORD, val)
+                ok_count += 1
+            except Exception as e:
+                fail_count += 1
+                common.log("set_session_policies: {} failed: {}".format(value_name, e), tag="WIN")
+    finally:
         winreg.CloseKey(key)
-        return True
-    except Exception:
-        return False
+    return ok_count, fail_count
+
+
+def set_taskmanager_disabled(disable=True):
+    """Enable/disable the Task Manager policy in the registry (HKLM).
+
+    Backward-compatible wrapper around set_session_policies — keeps callers
+    that specifically target Task Manager working. New callers should use
+    set_session_policies() to apply the full set of session policies.
+    """
+    ok, _ = set_session_policies(disable=disable)
+    return ok > 0

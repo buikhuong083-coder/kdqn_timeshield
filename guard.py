@@ -621,8 +621,21 @@ if __name__ == "__main__":
     if "--selftest" in sys.argv:
         _selftest()
     else:
+        # --debug: keep the python.exe console window visible so the admin
+        # can see logs and tracebacks in real time (useful when testing on a
+        # new machine). Without --debug, GUI launches guard via pythonw.exe
+        # (no console) for stealth.
+        if "--debug" in sys.argv:
+            log("DEBUG MODE: console window will stay open. Run guard_admin.py "
+                "and use pythonw.exe for normal (no-console) operation.")
         try:
             main()
         except Exception as e:
             common.log("Guard fatal error: {}".format(e), tag="GUARD")
             remove_pid()
+            if "--debug" in sys.argv:
+                # In debug mode, surface the traceback so the admin can see it
+                # instead of the window closing instantly.
+                import traceback
+                traceback.print_exc()
+                input("Press Enter to close...")

@@ -211,17 +211,25 @@ class AdminApp:
         tk.Button(top, text="Confirm", command=verify, width=14).pack(pady=(8, 16))
 
     # ---------- Spawn / kill guard ----------
-    def _spawn_guard(self):
-        pythonw = _find_pythonw()
-        if pythonw is None:
-            messagebox.showerror("Error", "pythonw.exe not found — cannot start guard.")
-            return
+    def _spawn_guard(self, debug=False):
+        if debug:
+            # Debug mode: use python.exe (visible console) + --debug flag so
+            # the admin can see logs/tracebacks live when diagnosing.
+            python_exe = sys.executable
+            if not python_exe.lower().endswith("python.exe"):
+                python_exe = python_exe[:-10] + "python.exe" if python_exe.lower().endswith("pythonw.exe") else python_exe
+            cmd = [python_exe, common.get_script("guard.py"), "--debug"]
+            flags = 0  # leave console visible
+        else:
+            pythonw = _find_pythonw()
+            if pythonw is None:
+                messagebox.showerror("Error", "pythonw.exe not found — cannot start guard.")
+                return
+            cmd = [pythonw, common.get_script("guard.py")]
+            flags = subprocess.CREATE_NO_WINDOW
         try:
-            subprocess.Popen(
-                [pythonw, common.get_script("guard.py")],
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-            self.status_var.set("Guard started")
+            subprocess.Popen(cmd, creationflags=flags)
+            self.status_var.set("Guard started" + (" (debug)" if debug else ""))
         except Exception as e:
             messagebox.showerror("Error", "Could not start guard: {}".format(e))
 
@@ -626,7 +634,51 @@ class AdminApp:
         btns = tk.Frame(f)
         btns.pack(anchor="w", pady=10)
         tk.Button(btns, text="Change password", command=self._change_password, width=18).pack(side="left", padx=4)
+        tk.Button(btns, text="Diagnostics", command=self._diagnostics, width=18).pack(side="left", padx=4)
+        tk.Button(btns, text="Start in debug", command=self._start_debug, width=18).pack(side="left", padx=4)
         tk.Button(btns, text="Uninstall", command=self._uninstall, width=18).pack(side="left", padx=4)
+
+    def _diagnostics(self):
+        """Run verify.run_all() and show results in a dialog so the admin can
+        self-diagnose when reporting problems (no need to read install.log).
+        Password-gated because verify output reveals paths/config state."""
+        self._ask_password(self._do_diagnostics)
+
+    def _do_diagnostics(self):
+        try:
+            import lib.verify as verify
+            results = verify.run_all()
+            lines = ["=== KDQN TimeShield Diagnostics ===", ""]
+            order = ["preflight", "config", "hosts", "tasks", "acl", "firewall", "shortcut", "taskmgr", "guard_pid"]
+            for key in order:
+                if key not in results:
+                    continue
+                val = results[key]
+                if key == "tasks":
+                    for name, ok, msg in val:
+                        lines.append("[{}] Task {}: {}".format("OK" if ok else "WARN", name, msg))
+                else:
+                    ok, msg = val
+                    lines.append("[{}] {}: {}".format("OK" if ok else "WARN", key, msg))
+            text = "\n".join(lines)
+        except Exception as e:
+            text = "Diagnostics error: {}".format(e)
+        top = tk.Toplevel(self.root)
+        top.title("Diagnostics")
+        top.transient(self.root)
+        top.geometry("700x500")
+        txt = tk.Text(top, wrap="word", font=("Consolas", 10))
+        txt.pack(fill="both", expand=True, padx=10, pady=10)
+        txt.insert("1.0", text)
+        txt.config(state="disabled")
+        tk.Button(top, text="Close", command=top.destroy).pack(pady=8)
+
+    def _start_debug(self):
+        """Start a guard session in debug mode (visible console). Useful when
+        diagnosing why guard does not start or lock on a new machine."""
+        if not messagebox.askyesno("Start in debug", "Start guard with a visible console window?\n\nUse this only when diagnosing. The console will show live logs and will keep running after guard exits so you can read tracebacks."):
+            return
+        self._spawn_guard(debug=True)
 
     def _change_password(self):
         self._ask_password(self._show_change_password_dialog)
