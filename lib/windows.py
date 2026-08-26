@@ -77,13 +77,20 @@ def is_pid_guard(pid):
     # Must contain a quoted name (INFO: no process ran for filter → empty)
     if not out.strip().startswith('"'):
         return False
-    # Command line check via wmic
+    # Prefer command-line identity, but accept the frozen Guard image name.
     rc2, out2, _ = common.run_cmd(
-        ["wmic", "process", "where", "ProcessId={}".format(pid_int),
-         "get", "CommandLine", "/value"],
+        ["powershell", "-NoProfile", "-Command",
+         "(Get-CimInstance Win32_Process -Filter 'ProcessId={}' -ErrorAction SilentlyContinue).CommandLine".format(pid_int)],
         timeout=10,
     )
-    return "guard.py" in (out2 or "").lower()
+    identity = (out2 or "").lower()
+    if rc2 == 0 and identity:
+        return "guard.py" in identity or "kdqn-timeshield-guard.exe" in identity
+
+    # CommandLine unavailable (access denied, PS blocked): fall back to the
+    # image name from the tasklist output we already captured above.
+    image = out.lower()
+    return "kdqn-timeshield-guard.exe" in image
 
 
 # HKLM policies enforced during a session to block the child from common

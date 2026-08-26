@@ -26,6 +26,7 @@ def ensure_elevated():
 
 def main():
     ensure_elevated()
+    packaged = any(flag in sys.argv for flag in ("--packaged", "--keep-app", "--frozen"))
 
     print("=== KDQN TimeShield Uninstall ===")
 
@@ -63,8 +64,33 @@ def main():
     ok, changed = hosts.apply([], write=True)
     print("[4] Remove hosts block zone ->", "OK" if ok else "ERROR")
 
-    # 5) Delete app dir
-    if os.path.exists(common.APP_DIR):
+    # 5/6) Payload vs data cleanup.
+    # Packaged mode keeps the app payload (the running Uninstaller.exe lives
+    # inside it and Windows cannot delete a running executable's directory),
+    # but MUST still wipe the sensitive data files. Otherwise secret.key,
+    # admin.hash, config.json, and logs survive "uninstall" both when invoked
+    # from the GUI and via Inno — whose dirifempty({app}) then also fails
+    # silently because the leftover files keep BASE_DIR non-empty.
+    if packaged:
+        removed = []
+        for data_path in (common.CONFIG_PATH, common.SECRET_PATH,
+                          common.PASSWORD_PATH, common.GUARD_PID_FILE):
+            try:
+                if os.path.exists(data_path):
+                    os.remove(data_path)
+                    removed.append(os.path.basename(data_path))
+            except OSError:
+                pass
+        try:
+            import shutil as _shutil
+            if os.path.isdir(common.LOG_DIR):
+                _shutil.rmtree(common.LOG_DIR, ignore_errors=True)
+                removed.append("logs/")
+        except Exception:
+            pass
+        print("[5] Retained app payload for installer cleanup.")
+        print("[6] Removed sensitive data files: {}".format(", ".join(removed) or "none present"))
+    elif os.path.exists(common.APP_DIR):
         # Administrators only have M (no DELETE on directory) -> grant F before deleting
         common.run_cmd(["icacls", common.APP_DIR, "/grant", "*S-1-5-32-544:F", "/T"])
         try:
@@ -74,8 +100,10 @@ def main():
         except Exception as e:
             print("[5] Error deleting app dir:", e)
 
-    # 6) Delete data directory
-    if os.path.exists(common.BASE_DIR):
+    # 6) Source mode: delete the whole data directory (includes any leftover
+    # payload). Packaged mode already wiped data files above; Inno removes
+    # the retained {app}\app payload after this process exits.
+    if not packaged and os.path.exists(common.BASE_DIR):
         common.run_cmd(["icacls", common.BASE_DIR, "/grant", "*S-1-5-32-544:F", "/T"])
         try:
             import shutil

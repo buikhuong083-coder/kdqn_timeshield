@@ -4,10 +4,15 @@
 Steps:
 1. Create C:\\ProgramData\\KDQN-TimeShield (logs), secure ACL.
 2. Generate secret key + default config (HMAC-signed) + admin password hash (REQUIRED).
-3. Copy guard.py + lib/ + guard_admin.py into C:\\ProgramData\\KDQN-TimeShield\\app (read-only ACL).
+3. Copy app to C:\\ProgramData\\KDQN-TimeShield\\app (read-only ACL).
+   - Source mode: copy guard.py + lib/ + guard_admin.py + uninstall.py from project.
+   - Packaged mode (--frozen or frozen bundle): copy NO Python sources or lib;
+     verify frozen payloads exist (Admin.exe, Guard.exe, Installer.exe, Uninstaller.exe).
 4. Create firewall rules blocking outbound for default games.
 5. Write web game blocklist to HOSTS file.
 6. Create "KDQN TimeShield" shortcut (elevated) on Desktop.
+   - Source mode: targets pythonw.exe + guard_admin.py.
+   - Packaged mode: targets frozen KDQN-TimeShield-Admin.exe directly.
 
 No Task Scheduler, no watchdog — guard runs on-demand from GUI.
 
@@ -100,8 +105,8 @@ def create_firewall_rules():
     return created, skipped
 
 
-def make_shortcut():
-    """Create Desktop shortcut to admin GUI (elevated via runas). Uses COM directly."""
+def make_shortcut(packaged=False):
+    """Create Desktop shortcut to the source or frozen admin GUI."""
     try:
         import pythoncom
         import win32com.client
@@ -117,12 +122,17 @@ def make_shortcut():
                 except OSError:
                     pass
         lnk = os.path.join(desktop, "KDQN TimeShield.lnk")
-        pythonw = _pythonw()
         shell = win32com.client.Dispatch("WScript.Shell")
         sc = shell.CreateShortcut(lnk)
-        sc.TargetPath = pythonw
-        sc.Arguments = '"{}"'.format(os.path.join(common.APP_DIR, "guard_admin.py"))
-        sc.WorkingDirectory = common.PROJECT_DIR
+        if packaged:
+            sc.TargetPath = common.get_frozen_admin_path()
+            sc.Arguments = ""
+            sc.WorkingDirectory = common.APP_DIR
+        else:
+            pythonw = _pythonw()
+            sc.TargetPath = pythonw
+            sc.Arguments = '"{}"'.format(os.path.join(common.APP_DIR, "guard_admin.py"))
+            sc.WorkingDirectory = common.PROJECT_DIR
         sc.IconLocation = "%SystemRoot%\\System32\\imageres.dll,68"
         sc.Description = "KDQN TimeShield - Setup"
         sc.Save()
@@ -132,8 +142,8 @@ def make_shortcut():
         return False
 
 
-def make_shortcut_manual():
-    """Fallback shortcut creation when pywin32 is unavailable — uses .vbs.
+def make_shortcut_manual(packaged=False):
+    """Fallback shortcut creation for source or frozen admin GUI — uses .vbs.
 
     VBS written to %TEMP% (not BASE_DIR) and deleted after shortcut is created.
     """
@@ -149,7 +159,9 @@ def make_shortcut_manual():
                 except OSError:
                     pass
         vbs_path = os.path.join(tempfile.gettempdir(), "kdqn_shortcut.vbs")
-        pythonw = _pythonw()
+        target = common.get_frozen_admin_path() if packaged else _pythonw()
+        script = "" if packaged else os.path.join(common.APP_DIR, "guard_admin.py")
+        working_dir = common.APP_DIR if packaged else common.PROJECT_DIR
         with open(vbs_path, "w", encoding="utf-8") as f:
             f.write("""
 Set oWS = CreateObject("WScript.Shell")
@@ -159,7 +171,7 @@ sc.Arguments = "{script}"
 sc.WorkingDirectory = "{wd}"
 sc.Description = "KDQN TimeShield - Setup"
 sc.Save
-""".format(pythonw=pythonw, script=os.path.join(common.APP_DIR, "guard_admin.py"), wd=common.PROJECT_DIR))
+""".format(pythonw=target, script=script, wd=working_dir))
         rc, out, err = common.run_cmd(["cscript", "//nologo", vbs_path])
         # Delete VBS after use
         try:
@@ -214,11 +226,25 @@ def _icacls_grant_admin_write(path):
 
 
 def main():
+    check_only = "--check" in sys.argv
+    # packaged mode: --frozen argument or running from PyInstaller frozen bundle
+    packaged = "--frozen" in sys.argv or common.is_frozen()
+
     _mark("main() started")
-    ensure_elevated()
-    _mark("ensure_elevated() passed")
-    _mark("elevated=" + str(common.is_elevated()))
-    _append_install_log("=== Install started (elevated={}) ===".format(common.is_elevated()))
+    # Source mode always requires elevation: install mutates system state, and
+    # even read-only --check hits ACL-protected checks (verify_preflight does
+    # os.access(BASE_DIR, W_OK) which fails for the non-elevated token because
+    # Everyone only has RX on a locked install). Frozen --check stays UAC-free:
+    # it is a pure status report on an already-installed machine.
+    if not check_only or not packaged:
+        ensure_elevated()
+    if not check_only:
+        _mark("ensure_elevated() passed")
+        _mark("elevated=" + str(common.is_elevated()))
+        _append_install_log("=== Install started (elevated={}) ===".format(common.is_elevated()))
+        if packaged:
+            _mark("PACKAGED MODE detected")
+            _append_install_log("=== Install started (PACKAGED MODE) ===")
 
     # --check mode: read-only, no mutation
     if "--check" in sys.argv:
@@ -313,28 +339,51 @@ def main():
         print("[2/7] Admin password saved.")
 
     # 3) Copy app to protected directory
-    print("[3/6] Copying app to {} ...".format(common.APP_DIR))
+    print("[3/6] {} app payload in {} ...".format("Verifying frozen" if packaged else "Copying source", common.APP_DIR))
     _mark("before app copy")
     os.makedirs(common.APP_DIR, exist_ok=True)
     # Temporarily grant write if old dir is locked
     _icacls_grant_admin_write(common.APP_DIR)
     import shutil as _shutil
 
-    app_files = [
-        (os.path.join(common.PROJECT_DIR, "guard.py"), "guard.py"),
-        (os.path.join(common.PROJECT_DIR, "guard_admin.py"), "guard_admin.py"),
-        (os.path.join(common.PROJECT_DIR, "uninstall.py"), "uninstall.py"),
-    ]
-    _shutil.copytree(
-        os.path.join(common.PROJECT_DIR, "lib"),
-        os.path.join(common.APP_DIR, "lib"),
-        dirs_exist_ok=True,
-    )
-    for src_path, dst_name in app_files:
-        _shutil.copy2(src_path, os.path.join(common.APP_DIR, dst_name))
-    _append_install_log("[3/6] App copied to {}".format(common.APP_DIR))
+    if packaged:
+        frozen_payloads = [
+            (common.get_frozen_admin_path, "Admin"),
+            (common.get_frozen_guard_path, "Guard"),
+            (common.get_frozen_installer_path, "Installer"),
+            (common.get_frozen_uninstaller_path, "Uninstaller"),
+        ]
+        for get_path, label in frozen_payloads:
+            payload_path = get_path()
+            if not os.path.exists(payload_path):
+                print("ERROR: Missing frozen {} payload: {}".format(label, payload_path))
+                _append_install_log("[3/6] ERROR: missing frozen {} payload: {}".format(label, payload_path))
+                sys.exit(1)
+        _append_install_log("[3/6] Frozen payloads verified")
+    else:
+        app_files = [
+            (os.path.join(common.PROJECT_DIR, "guard.py"), "guard.py"),
+            (os.path.join(common.PROJECT_DIR, "guard_admin.py"), "guard_admin.py"),
+            (os.path.join(common.PROJECT_DIR, "uninstall.py"), "uninstall.py"),
+        ]
+        _shutil.copytree(
+            os.path.join(common.PROJECT_DIR, "lib"),
+            os.path.join(common.APP_DIR, "lib"),
+            dirs_exist_ok=True,
+        )
+        for src_path, dst_name in app_files:
+            _shutil.copy2(src_path, os.path.join(common.APP_DIR, dst_name))
+        _append_install_log("[3/6] App copied to {}".format(common.APP_DIR))
     # ACL for app dir: SYSTEM full, Admins read-only
-    for d in [common.APP_DIR, os.path.join(common.APP_DIR, "lib")]:
+    acl_dirs = [common.APP_DIR]
+    if packaged:
+        acl_dirs.extend([
+            os.path.join(common.APP_DIR, "Admin"),
+            os.path.join(common.APP_DIR, "Guard"),
+        ])
+    else:
+        acl_dirs.append(os.path.join(common.APP_DIR, "lib"))
+    for d in acl_dirs:
         common.run_cmd(["icacls", d, "/inheritance:r"])
         common.run_cmd(["icacls", d, "/remove", "*S-1-5-32-544"])
         common.run_cmd(["icacls", d, "/remove", "*S-1-1-0"])
@@ -373,9 +422,9 @@ def main():
 
     # 6) Shortcut (points into APP_DIR)
     print("[6/6] Creating Desktop shortcut...")
-    made = make_shortcut()
+    made = make_shortcut(packaged=packaged)
     if not made:
-        made = make_shortcut_manual()
+        made = make_shortcut_manual(packaged=packaged)
     print("    Shortcut:", "OK" if made else "ERROR — open GUI manually: run 'guard_admin.py' as admin")
 
     # Clean up legacy tasks from previous install

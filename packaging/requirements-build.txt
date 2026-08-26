@@ -1,0 +1,1 @@
+pyinstaller>=6.0,<7  # Build dependency only; runtime source has no third-party dependencies

@@ -30,10 +30,84 @@ GUARD_PID_FILE = os.path.join(BASE_DIR, "guard.pid")
 FIREWALL_PREFIX = "KDQN-TimeShield-"
 
 
+def is_frozen():
+    """Return True if running in a PyInstaller frozen bundle."""
+    return getattr(sys, "frozen", False)
+
+
+def _meipass():
+    """Return sys._MEIPASS if frozen, else None."""
+    return getattr(sys, "_MEIPASS", None)
+
+
+def get_frozen_exe_dir():
+    """Return the directory containing the frozen executable (for onedir bundles)."""
+    if is_frozen():
+        return os.path.dirname(sys.executable)
+    return None
+
+
+def get_frozen_admin_path():
+    """Return path to the frozen Admin executable in APP_DIR."""
+    return os.path.join(APP_DIR, "Admin", "KDQN-TimeShield-Admin.exe")
+
+
+def get_frozen_guard_path():
+    """Return path to the frozen Guard executable in APP_DIR."""
+    return os.path.join(APP_DIR, "Guard", "KDQN-TimeShield-Guard.exe")
+
+
+def get_frozen_installer_path():
+    """Return path to the frozen Installer executable in APP_DIR."""
+    return os.path.join(APP_DIR, "KDQN-TimeShield-Installer.exe")
+
+
+def get_frozen_uninstaller_path():
+    """Return path to the frozen Uninstaller executable in APP_DIR."""
+    return os.path.join(APP_DIR, "KDQN-TimeShield-Uninstaller.exe")
+
+
 def get_script(name):
-    """Return path to script, preferring installed version (APP_DIR), repo fallback."""
+    """Return path to script/executable, preferring installed frozen version, then source.
+
+    Priority order:
+    1. Frozen executable in APP_DIR (for guard_admin.py, guard.py, uninstall.py)
+    2. Source .py in APP_DIR (legacy source install)
+    3. Source .py in PROJECT_DIR (development)
+    """
+    # For frozen entry points, use the frozen executables
+    if name == "guard_admin.py":
+        frozen = get_frozen_admin_path()
+        if os.path.exists(frozen):
+            return frozen
+    elif name == "guard.py":
+        frozen = get_frozen_guard_path()
+        if os.path.exists(frozen):
+            return frozen
+    elif name == "uninstall.py":
+        frozen = get_frozen_uninstaller_path()
+        if os.path.exists(frozen):
+            return frozen
+
+    # Fallback to installed source scripts
     p = os.path.join(APP_DIR, name)
-    return p if os.path.exists(p) else os.path.join(PROJECT_DIR, name)
+    if os.path.exists(p):
+        return p
+
+    # Fallback to project source
+    return os.path.join(PROJECT_DIR, name)
+
+
+def get_guard_executable():
+    """Return the executable to use when spawning the guard process.
+
+    In frozen mode: returns the frozen Guard executable path.
+    In source mode: returns None (caller should use
+    [sys.executable or pythonw, get_script("guard.py")]).
+    """
+    if is_frozen():
+        return get_frozen_guard_path()
+    return None
 
 
 def is_elevated():
@@ -91,10 +165,23 @@ def run_cmd(args, timeout=30, capture=True):
 def relaunch_elevated(args, cwd=None, wait=True):
     """Re-launch current program with admin rights (UAC prompt).
 
-    ShellExecuteW("runas", pythonw.exe, "script.py ..."). Previously the
-    parameter was doubled (pythonw.exe + pythonw.exe + script), causing the
-    elevated copy to open pythonw.exe as script — fixed.
+    In frozen mode: uses the frozen executable directly.
+    In source mode: uses pythonw.exe + script.
     """
+    if is_frozen():
+        # Frozen: relaunch the current executable directly; args are flags only.
+        exe = sys.executable
+        params = " ".join('"{}"'.format(p) for p in list(args) if p)
+        try:
+            ret = ctypes.windll.shell32.ShellExecuteW(
+                None, "runas", exe, params, cwd or APP_DIR, 1
+            )
+            return ret > 32
+        except Exception as e:
+            log("relaunch_elevated fail: {}".format(e))
+            return False
+
+    # Source mode: use pythonw.exe
     pythonw = sys.executable
     # Prefer pythonw.exe (no console) for elevated copy — avoids black window.
     if pythonw.lower().endswith("python.exe"):

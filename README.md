@@ -1,6 +1,6 @@
 # KDQN TimeShield — Screen time control for your child
 
-A parental control app for Windows (Python 3.x) that helps you:
+A parental control app for Windows that helps you:
 
 - Set an **allowed screen time** for your child (in minutes). When time runs out → the machine **locks automatically**.
 - **Block game apps** (Roblox, Minecraft, Steam, Valorant, ...) and **web games** via a blocklist.
@@ -15,11 +15,15 @@ A parental control app for Windows (Python 3.x) that helps you:
 
 ---
 
-## Requirements
+## Packaged installation (recommended for end users)
 
-- Windows 10/11
-- Python 3.8+ (install from: <https://www.python.org/downloads/>)
-  - When installing Python, check **"Add Python to PATH"**.
+Download and run `KDQN-TimeShield-Setup.exe` as an administrator. The installer installs the four frozen entrypoints under `C:\ProgramData\KDQN-TimeShield\app` and creates the Desktop shortcut. A packaged target requires **no Python installation and no source `.py` files**. The installer generates the machine secret at install time; no secret is embedded in the build.
+
+The packaged binary is not present in this source workspace. Build prerequisites and conditional CI/clean-VM verification are documented in [`packaging/README.md`](packaging/README.md).
+
+## Developer/source installation
+
+For development or debugging, use Windows 10/11 with Python 3.8+, then run `install.bat` or `python install.py`. Source uninstall remains `uninstall.bat` or `python uninstall.py`.
 
 ---
 

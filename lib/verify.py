@@ -32,6 +32,22 @@ import lib.windows as windows
 _ALL_REQUIRED = {"preflight", "config", "hosts"}
 
 
+def verify_packaged_install():
+    """Check the frozen payload staged in the installed APP_DIR."""
+    required = [
+        (common.get_frozen_admin_path(), "Admin"),
+        (common.get_frozen_guard_path(), "Guard"),
+        (common.get_frozen_installer_path(), "Installer"),
+        (common.get_frozen_uninstaller_path(), "Uninstaller"),
+    ]
+    for path, label in required:
+        if not os.path.isfile(path):
+            return False, "Missing packaged {} executable: {}".format(label, path)
+    if not os.path.isdir(common.APP_DIR):
+        return False, "Missing packaged app directory: {}".format(common.APP_DIR)
+    return True, "Packaged payload OK"
+
+
 def verify_preflight():
     """Check install prerequisites.
 
@@ -42,6 +58,38 @@ def verify_preflight():
     IMPORTANT: NEVER call crypto.load_secret() — it AUTO-CREATES a new key
     if the file is missing, breaking the HMAC signature of installed configs.
     """
+    # Frozen branch: verify frozen executables and BASE_DIR only.
+    # Do NOT require pythonw.exe or source scripts when frozen.
+    if common.is_frozen():
+        # During the initial packaged install the payload is still staged beside
+        # the running Installer, so validate the frozen source bundle first.
+        # verify_packaged_install() is used by post-install status checks.
+        # 1) The running frozen executable must have a valid bundle directory.
+        if not os.path.isfile(sys.executable):
+            return False, "Frozen executable missing: {}".format(sys.executable)
+
+        # 2) BASE_DIR writable
+        try:
+            if not os.path.isdir(common.BASE_DIR):
+                return False, "Data directory missing: {}".format(common.BASE_DIR)
+            if not os.access(common.BASE_DIR, os.W_OK):
+                return False, "Data directory not writable: {}".format(common.BASE_DIR)
+        except Exception as e:
+            return False, "Cannot create/verify data directory {}: {}".format(common.BASE_DIR, e)
+
+        # 3) secret.key 32 bytes (ONLY if already present)
+        if os.path.exists(common.SECRET_PATH):
+            try:
+                with open(common.SECRET_PATH, "rb") as f:
+                    data = f.read()
+                if len(data) != 32:
+                    return False, "secret.key wrong size ({} bytes, expected 32)".format(len(data))
+            except Exception as e:
+                return False, "Cannot read secret.key: {}".format(e)
+
+        return True, "Preflight OK (frozen)"
+
+    # Source (non-frozen) branch: original checks
     # 1) pythonw.exe
     exe = sys.executable
     pythonw = None
@@ -414,6 +462,11 @@ def run_all(expected_hosts=None):
     results["taskmgr"] = verify_taskmgr()
     results["guard_pid"] = verify_guard_pid()
 
+    # Packaged installs: verify the frozen payload staged in APP_DIR.
+    # Only relevant when running frozen or when a packaged payload exists.
+    if common.is_frozen() or os.path.isfile(common.get_frozen_admin_path()):
+        results["packaged"] = verify_packaged_install()
+
     return results
 
 
@@ -500,6 +553,15 @@ def format_summary(results, exit_on_required_fail=True):
     else:
         print("  [WARNING] Guard PID: {}".format(msg))
         advisory_fail.append("guard_pid: {}".format(msg))
+
+    # 10) packaged payload (advisory; present only for frozen installs)
+    if "packaged" in results:
+        ok, msg = results["packaged"]
+        if ok:
+            print("  [OK]      Packaged payload: {}".format(msg))
+        else:
+            print("  [ERROR]   Packaged payload: {}".format(msg))
+            required_fail.append("packaged: {}".format(msg))
 
     print()
     if required_fail:

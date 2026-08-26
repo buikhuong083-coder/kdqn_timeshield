@@ -20,3 +20,16 @@ _test_guard_logic.py
 __pycache__/
 *.pyc
 .venv/
+
+# Packaging/build outputs
+build_output/
+build/
+dist/
+release/
+packaging/out/
+*.exe
+
+# Generated runtime secrets and hashes
+*.key
+secret.key
+admin.hash

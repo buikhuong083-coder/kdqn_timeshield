@@ -43,7 +43,8 @@ def require_elevated():
     """
     if common.is_elevated():
         return True
-    ok = common.relaunch_elevated([common.get_script("guard_admin.py")])
+    relaunch_target = [] if common.is_frozen() else [common.get_script("guard_admin.py")]
+    ok = common.relaunch_elevated(relaunch_target)
     if not ok:
         print("Could not elevate to Administrator. Right-click guard_admin.py -> Run as administrator.")
     sys.exit(0 if ok else 1)
@@ -212,7 +213,19 @@ class AdminApp:
 
     # ---------- Spawn / kill guard ----------
     def _spawn_guard(self, debug=False):
-        if debug:
+        if common.is_frozen():
+            guard_exe = common.get_guard_executable()
+            if not guard_exe or not os.path.exists(guard_exe):
+                messagebox.showerror("Error", "Frozen Guard executable not found:\n{}".format(common.get_frozen_guard_path()))
+                return
+            cmd = [guard_exe]
+            if debug:
+                cmd.append("--debug")
+            # Guard is built as a console app (so --debug output is visible);
+            # hide the console in production or the child can see and close
+            # it — closing the console kills the guard.
+            flags = 0 if debug else subprocess.CREATE_NO_WINDOW
+        elif debug:
             # Debug mode: use python.exe (visible console) + --debug flag so
             # the admin can see logs/tracebacks live when diagnosing.
             python_exe = sys.executable
@@ -649,7 +662,7 @@ class AdminApp:
             import lib.verify as verify
             results = verify.run_all()
             lines = ["=== KDQN TimeShield Diagnostics ===", ""]
-            order = ["preflight", "config", "hosts", "tasks", "acl", "firewall", "shortcut", "taskmgr", "guard_pid"]
+            order = ["preflight", "config", "hosts", "tasks", "acl", "firewall", "shortcut", "taskmgr", "guard_pid", "packaged"]
             for key in order:
                 if key not in results:
                     continue
@@ -720,7 +733,9 @@ class AdminApp:
     def _do_uninstall(self):
         if messagebox.askyesno("Confirm", "Uninstall KDQN TimeShield? Data folder, firewall rules, and hosts will be cleaned up."):
             self._kill_guard()
-            rc = common.run_cmd([sys.executable, common.get_script("uninstall.py")])[0]
+            uninstall_target = common.get_frozen_uninstaller_path() if common.is_frozen() else common.get_script("uninstall.py")
+            uninstall_cmd = [uninstall_target, "--keep-app"] if common.is_frozen() else [sys.executable, uninstall_target]
+            rc = common.run_cmd(uninstall_cmd)[0]
             messagebox.showinfo("Done", "Uninstall complete (exit code {}).".format(rc))
             self.root.destroy()
 
