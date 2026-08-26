@@ -34,17 +34,20 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
 
 [Files]
+; Relative paths here resolve against THIS script's directory (packaging/),
+; while build.ps1 emits PyInstaller output to <repo>\build_output\dist —
+; hence the leading "..\".
 ; Admin application (PyInstaller onedir bundle)
-Source: "build_output\dist\KDQN-TimeShield-Admin\*"; DestDir: "{app}\app\{#AdminDir}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\build_output\dist\KDQN-TimeShield-Admin\*"; DestDir: "{app}\app\{#AdminDir}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; Guard application (PyInstaller onedir bundle)
-Source: "build_output\dist\KDQN-TimeShield-Guard\*"; DestDir: "{app}\app\{#GuardDir}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\build_output\dist\KDQN-TimeShield-Guard\*"; DestDir: "{app}\app\{#GuardDir}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; Installer executable (frozen bootstrap, onedir bundle)
-Source: "build_output\dist\KDQN-TimeShield-Installer\*"; DestDir: "{app}\app"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\build_output\dist\KDQN-TimeShield-Installer\*"; DestDir: "{app}\app"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; Uninstaller executable (frozen bootstrap, onedir bundle)
-Source: "build_output\dist\KDQN-TimeShield-Uninstaller\*"; DestDir: "{app}\app"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\build_output\dist\KDQN-TimeShield-Uninstaller\*"; DestDir: "{app}\app"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\app\{#AdminDir}\{#AppExeName}"; WorkingDir: "{app}\app\{#AdminDir}"
