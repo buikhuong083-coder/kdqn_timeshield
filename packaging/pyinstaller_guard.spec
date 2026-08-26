@@ -2,7 +2,9 @@
 """PyInstaller spec for KDQN-TimeShield-Guard (background)."""
 from pathlib import Path
 
-ROOT = Path(__file__).parent.parent
+# PyInstaller exec()s this spec, so __file__ does not exist; it injects
+# SPECPATH (str) = the directory containing this spec file.
+ROOT = Path(SPECPATH).parent
 
 block_cipher = None
 
