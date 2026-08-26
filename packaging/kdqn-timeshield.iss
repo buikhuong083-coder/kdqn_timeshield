@@ -79,7 +79,7 @@ begin
   Result := False;
 end;
 
-procedure CurStepChanged(CurStep: Integer);
+procedure CurStepChanged(CurStep: TSetupStep);
 begin
   { No additional security mutations here - the frozen Installer/Uninstaller handle all security changes }
 end;
