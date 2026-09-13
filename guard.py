@@ -96,10 +96,10 @@ def _unblock_hosts():
 
 
 def compute_enforcement(cfg, ok, now=None):
-    """Pure function: should guard actively block games/hosts right now?
+    """Pure function: should guard enforce (block games/hosts) right now?
 
-    Active enforcement = config valid, session running (not paused), and the
-    deadline is still in the future. This drives the normal session window.
+    Returns True only when config is valid, session is active (not paused),
+    and deadline is still in the future.
     """
     if now is None:
         now = time.time()
@@ -112,36 +112,6 @@ def compute_enforcement(cfg, ok, now=None):
     if deadline <= 0:
         return False
     return deadline > now
-
-
-def compute_persist_after_expiry(cfg, ok, now=None):
-    """Pure function: should guard keep blocking AFTER the deadline passed?
-
-    With C1 (READ BEFORE this change was written as "one-shot"): a guard that
-    hits expiry should NOT exit — the child could unlock (auto-login / session
-    restore) and play unblocked forever. Instead the guard keeps enforcing
-    (block games + hosts) and the main thread re-locks the workstation every
-    tick until the parent clears the session from the GUI.
-
-    Returns True when:
-    - config is INVALID (tampered) → treat as "keep blocking everything" (M9):
-      a tampered config must not give the child an unblocked window.
-    - OR a deadline was set, session is NOT paused, and now >= deadline.
-    """
-    if now is None:
-        now = time.time()
-    if not ok:
-        # M9: "block_everything_when_unsigned" — a tampered/invalid config must
-        # keep games+hosts blocked (fail-closed), in addition to the main
-        # thread re-locking the workstation until the parent resets.
-        return True
-    deadline = cfg.get("deadline_epoch", 0) or 0
-    paused = cfg.get("paused", True)
-    if paused:
-        return False
-    if deadline <= 0:
-        return False
-    return now >= deadline
 
 
 def blocking_worker():
@@ -161,12 +131,9 @@ def blocking_worker():
             cfg, ok = config.load_validated()
             now = time.time()
 
-            # C1: after expiry (deadline passed, not paused) the guard must
-            # KEEP enforcing — not unblock hosts — until the parent resets.
-            active = compute_enforcement(cfg, ok)
-            expired_persist = compute_persist_after_expiry(cfg, ok)
+            enforce = compute_enforcement(cfg, ok)
 
-            if active or expired_persist:
+            if enforce:
                 if _exiting:
                     return
                 processes_to_block, web_to_block = blocklists.get_effective_blocklists(cfg)
@@ -259,10 +226,10 @@ def cleanup_and_exit(code, reason="normal"):
     """Exit guard. reason controls whether hosts block zone is cleared.
 
     reason="normal"/"paused": unblock hosts (admin ended the session cleanly).
-    reason="tamper": keep the block zone — machine is in safe mode. With C1 the
-        guard no longer EXITS on expiry (it locks persistently until parent
-        reset), so "expired" is no longer a cleanup reason here; when the parent
-        resets, reason="normal" applies and hosts are unblocked.
+    reason="expired"/"tamper": keep the block zone — the machine is about to
+        lock or is already in safe mode. Clearing hosts here would briefly
+        expose the child to web games between the lock request and Windows
+        actually locking the desktop.
     """
     global _exiting
     _exiting = True
@@ -337,20 +304,13 @@ def main():
             paused = cfg.get("paused", True)
             frozen = cfg.get("remaining_seconds", 0) or 0
 
-            # 1) Invalid config signature → SAFE MODE: keep the machine locked and keep
-            #    blocking. Previously the guard locked once and exited; combined
-            #    with C1 (one-shot) that meant a tampered config ended all
-            #    enforcement once the desktop was re-unlocked. Now we stay up:
-            #    the worker keeps games+hosts blocked (compute_persist_after_expiry
-            #    returns True for ok=False) and we re-lock every tick until the
-            #    admin resets/config is restored.
+            # 1) Invalid config signature → lock once → exit
             if not ok:
                 if exit_reason is None:
                     exit_reason = "tamper"
-                    log("WARNING: config signature invalid — SAFE MODE (locked, blocking)")
-                windows.lock_workstation()
-                time.sleep(LOOP_SECONDS)
-                continue
+                    log("WARNING: config signature invalid — locking machine")
+                    windows.lock_workstation()
+                break
 
             # 2) No session → exit
             if not paused and deadline <= 0:
@@ -377,20 +337,14 @@ def main():
                 time.sleep(LOOP_SECONDS)
                 continue
 
-            # 4) Active — enforcement. When time expires, we DON'T exit:
-            #     C1 (guard was one-shot) meant a reboot/lock-dismiss ended
-            #     enforcement forever. Instead, keep the loop alive and
-            #     re-lock every tick until the parent clears the session.
+            # 4) Active — enforcement
             remaining = deadline - now
             if remaining <= 0:
-                if not paused:
-                    log("TIME'S UP — locking machine ({}s past deadline)".format(int(-remaining)))
+                if exit_reason is None:
+                    exit_reason = "expired"
+                    log("TIME'S UP — locking machine")
                     windows.lock_workstation()
-                    # Keep enforcing: blocking_worker holds games+hosts blocked
-                    # via compute_persist_after_expiry. Only a GUI Reset (which
-                    # writes paused=True + deadline=0) ends this loop.
-                time.sleep(LOOP_SECONDS)
-                continue
+                break
 
             # 5) Clock drift detection — lock only on clock rollback > 30s
             # (clock moved forward does not benefit the child: deadline arrives
@@ -654,61 +608,12 @@ def _test_hosts_filter():
     return ok
 
 
-def _test_persist_after_expiry():
-    """Test compute_persist_after_expiry: guard must KEEP blocking after expiry
-    and on tampered config (C1/M9) — never hand an unblocked window to the child."""
-    ok = True
-    results = []
-    now = 1000.0
-
-    # Expired (deadline in past, not paused) → keep blocking
-    r = compute_persist_after_expiry({"deadline_epoch": 900, "paused": False}, True, now=now)
-    ok = ok and (r is True)
-    results.append(("expired-persist", r is True))
-
-    # Not expired (deadline in future) → do NOT persist-block
-    r = compute_persist_after_expiry({"deadline_epoch": 1100, "paused": False}, True, now=now)
-    ok = ok and (r is False)
-    results.append(("active-no-persist", r is False))
-
-    # Paused → do NOT keep blocking (parent using machine)
-    r = compute_persist_after_expiry({"deadline_epoch": 900, "paused": True}, True, now=now)
-    ok = ok and (r is False)
-    results.append(("paused-no-persist", r is False))
-
-    # No deadline ever set → do NOT persist-block
-    r = compute_persist_after_expiry({"deadline_epoch": 0, "paused": False}, True, now=now)
-    ok = ok and (r is False)
-    results.append(("no-deadline-no-persist", r is False))
-
-    # Tampered config (ok=False) → KEEP blocking (M9 fail-closed)
-    r = compute_persist_after_expiry({}, False, now=now)
-    ok = ok and (r is True)
-    results.append(("tampered-persist", r is True))
-
-    # Tampered even if deadline in future → still keep blocking (fail-closed)
-    r = compute_persist_after_expiry({"deadline_epoch": 1100, "paused": False}, False, now=now)
-    ok = ok and (r is True)
-    results.append(("tampered-future-deadline-persist", r is True))
-
-    # Deadline exactly at now → expired, keep blocking
-    r = compute_persist_after_expiry({"deadline_epoch": 1000, "paused": False}, True, now=now)
-    ok = ok and (r is True)
-    results.append(("deadline==now-persist", r is True))
-
-    for name, passed in results:
-        print("selftest persist_after_expiry: {:<31} {}".format(name, "PASS" if passed else "FAIL"))
-    return ok
-
-
 def _selftest():
     """Run all pure-logic tests. No machine mutation. Exit 0 on pass, 1 on fail."""
     print("=== KDQN TimeShield self-test ===")
     all_ok = True
 
     all_ok = _test_compute_enforcement() and all_ok
-    print()
-    all_ok = _test_persist_after_expiry() and all_ok
     print()
     all_ok = _test_clock_drift() and all_ok
     print()

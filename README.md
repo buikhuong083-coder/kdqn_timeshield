@@ -68,7 +68,7 @@ the session ends. No Task Scheduler, no watchdog — on-demand only.
 | Can't edit / reset the timer | Config is **HMAC-SHA256-signed** with a secret key. Unauthorized edits → guard enters **safe mode** (lock + block everything) until you reset via GUI. Config file is **ACL-protected** against writes. |
 | Can't change the clock to bypass the deadline | Guard cross-checks `time.time()` with `time.monotonic()`. Abnormal clock jumps → lock + log. (Changing the clock also requires admin rights.) |
 | Can't open the GUI / pause | GUI only runs **elevated** (UAC + admin password). Sensitive buttons (Pause, Resume, Reset, Uninstall, game/web edits) require **password re-entry**. GUI auto-locks after 3 minutes of inactivity. |
-| Can't re-enter after time expires | Deadline is persisted in config. When time is up the guard **locks the workstation and keeps blocking games/web** until a parent resets the session from the GUI (persistent lock — a reboot or lock-dismiss no longer ends enforcement by itself). |
+| Can't re-enter after time expires | Deadline is persisted in config. When time is up the guard locks the workstation once and ends the session — the child (who doesn't know the Windows login password) cannot get back in. |
 
 ---
 
@@ -76,14 +76,14 @@ the session ends. No Task Scheduler, no watchdog — on-demand only.
 
 KDQN TimeShield assumes the child **does not know the admin password** and therefore **cannot elevate through UAC**. Under this model:
 
-- **Process blocking:** `taskkill` kills blacklisted processes every 2 seconds. Prefer **firewall path rules** (stronger — rename-resistant).
+- **Process blocking:** `taskkill` kills blacklisted processes every 2 seconds. Optional **firewall outbound-block rules** exist only for game executables present at install time; they block a specific file path (renaming the `.exe`, or installing the game later/elsewhere, bypasses them too).
 - **Web blocking:** domains are null-routed via the `hosts` file (both `0.0.0.0` and `::` for IPv6). Guard re-enforces the block zone periodically.
 - **DNS-over-HTTPS off:** DoH in Chrome/Edge/Firefox/Opera/Brave is disabled via registry policy to ensure `hosts` takes effect.
-- **Anti-tamper:** `C:\ProgramData\KDQN-TimeShield\config.json` is ACL + HMAC double-protected. Tampered config → persistent safe mode (lock + keep blocking) until a parent resets via GUI.
+- **Anti-tamper:** `C:\ProgramData\KDQN-TimeShield\config.json` is ACL + HMAC double-protected. Tampered config → the guard locks the workstation and ends the session (fail-closed).
 
 **Known limits (stated honestly):**
 
-- Process-name blocking (`taskkill /IM`) is trivially bypassed by renaming the game `.exe`. **Firewall path rules** are the stronger layer.
+- Process-name blocking (`taskkill /IM`) is trivially bypassed by renaming the game `.exe`. Firewall path rules are **not** a reliable fix: they target a specific executable path, so renaming the file (or a launcher installing to a different path) bypasses them the same way — and rules are only created for games installed at the time KDQN TimeShield was installed.
 - `hosts` only blocks plain DNS. The child could switch to a custom DNS, use DoH (if policy is removed), or use a VPN/direct IP to bypass.
 - A child with admin knowledge (knowing the password, booting from USB, reinstalling Windows) cannot be stopped by any software. This is a physical access limitation, not a KDQN TimeShield limitation.
 - Guard crash mid-session, or a **reboot/shutdown**: no watchdog and no auto-restart (on-demand design). Once the guard process is gone (crash, reboot, user logging out with the guard killed), nothing re-arms enforcement until the parent starts a new session from the GUI. A child who reboots the machine removes the guard for that boot.

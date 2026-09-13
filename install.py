@@ -96,6 +96,9 @@ def _prompt_password_interactive():
         if not pw1:
             print("   Password cannot be empty!")
             continue
+        if len(pw1) < 8:
+            print("   Password must be at least 8 characters long.")
+            continue
         try:
             pw2 = input("Confirm password: ").strip()
         except EOFError:
@@ -393,6 +396,9 @@ def main():
                       "Run install.bat for an interactive console instead.")
                 sys.exit(1)
             pw1 = _prompt_password_interactive()
+        if len(pw1) < 8:
+            print("   ERROR: admin password must be at least 8 characters long.")
+            sys.exit(1)
         with open(common.PASSWORD_PATH, "w", encoding="utf-8") as f:
             f.write(crypto.hash_password(pw1))
         print("[2/7] Admin password saved.")

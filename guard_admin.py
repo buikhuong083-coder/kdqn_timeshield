@@ -753,6 +753,9 @@ class AdminApp:
             if not p.strip():
                 err_var.set("Password cannot be empty!")
                 return
+            if len(p) < 8:
+                err_var.set("Password must be at least 8 characters long!")
+                return
             path = common.PASSWORD_PATH
             import os as _os
             _os.makedirs(_os.path.dirname(path), exist_ok=True)
