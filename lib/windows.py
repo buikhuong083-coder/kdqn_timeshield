@@ -18,18 +18,24 @@ def lock_workstation():
 
 
 def get_running_processes():
-    """Return a set of running process names (without .exe, lowercase)."""
+    """Return a set of running process names (without .exe, lowercase).
+
+    M7: caller must know when enumeration FAILED — previously a failed tasklist
+    (PATH-hijacked, child deleted tasklist.exe, policy blocked it) silently
+    returned an empty set, so the kill loop "blocked nothing" with no signal.
+    On failure return (set(), False); on success (set, True).
+    """
     rc, out, _ = common.run_cmd(["tasklist", "/FO", "CSV", "/NH"])
-    names = set()
     if rc != 0:
-        return names
+        return set(), False
+    names = set()
     for line in out.splitlines():
         m = re.match(r'"([^"]+)"', line)
         if m:
             base = m.group(1).lower().replace(".exe", "")
             if base:
                 names.add(base)
-    return names
+    return names, True
 
 
 def kill_process(name):
@@ -98,10 +104,15 @@ def is_pid_guard(pid):
 # HKLM (not HKCU) because HKLM requires admin to modify — a non-elevated
 # child sharing the admin account but without the UAC password cannot
 # delete these values via regedit.
-_SESSION_POLICIES = [
+# Policies are written under the key Explorer actually consults. Writing a
+# value under the wrong parent key silently disables it (e.g. DisableControlPanel
+# must live under Policies\Explorer, not Policies\System — M2 in CODE_REVIEW.md).
+_SESSION_POLICY_SYSTEM = [
     ("DisableTaskMgr",        "Block Task Manager (kill guard)"),
     ("DisableRegistryTools",  "Block regedit (delete policies)"),
     ("NoDispCPL",             "Block Display Settings"),
+]
+_SESSION_POLICY_EXPLORER = [
     ("DisableControlPanel",   "Block Control Panel / Settings Date&Time"),
 ]
 
@@ -117,29 +128,35 @@ def set_session_policies(disable=True):
     session — a single missing policy is a soft failure (child tries Task
     Manager and it still opens, but other policies still hold).
     """
-    import winreg
+    import winreg  # lazy: winreg is Windows-only; keeps selftests runnable on non-Windows
     val = 1 if disable else 0
     ok_count = 0
     fail_count = 0
-    try:
-        key = winreg.CreateKeyEx(
-            winreg.HKEY_LOCAL_MACHINE,
-            r"Software\Microsoft\Windows\CurrentVersion\Policies\System",
-            0, winreg.KEY_SET_VALUE,
-        )
-    except Exception as e:
-        common.log("set_session_policies: cannot open HKLM key: {}".format(e), tag="WIN")
-        return 0, len(_SESSION_POLICIES)
-    try:
-        for value_name, _desc in _SESSION_POLICIES:
-            try:
-                winreg.SetValueEx(key, value_name, 0, winreg.REG_DWORD, val)
-                ok_count += 1
-            except Exception as e:
-                fail_count += 1
-                common.log("set_session_policies: {} failed: {}".format(value_name, e), tag="WIN")
-    finally:
-        winreg.CloseKey(key)
+
+    def _apply(key_path, policies):
+        """Write each policy under its (correct) parent key. Never raises."""
+        nonlocal ok_count, fail_count
+        try:
+            key = winreg.CreateKeyEx(
+                winreg.HKEY_LOCAL_MACHINE, key_path, 0, winreg.KEY_SET_VALUE,
+            )
+        except Exception as e:
+            common.log("set_session_policies: cannot open {}: {}".format(key_path, e), tag="WIN")
+            fail_count += len(policies)
+            return
+        try:
+            for value_name, _desc in policies:
+                try:
+                    winreg.SetValueEx(key, value_name, 0, winreg.REG_DWORD, val)
+                    ok_count += 1
+                except Exception as e:
+                    fail_count += 1
+                    common.log("set_session_policies: {} ({}): {}".format(value_name, key_path, e), tag="WIN")
+        finally:
+            winreg.CloseKey(key)
+
+    _apply(r"Software\Microsoft\Windows\CurrentVersion\Policies\System", _SESSION_POLICY_SYSTEM)
+    _apply(r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", _SESSION_POLICY_EXPLORER)
     return ok_count, fail_count
 
 
@@ -152,3 +169,27 @@ def set_taskmanager_disabled(disable=True):
     """
     ok, _ = set_session_policies(disable=disable)
     return ok > 0
+
+
+def kill_guard_pid(pid):
+    """Force-kill a PID ONLY if it is a live guard process.
+
+    Central safety wrapper: never taskkill an arbitrary PID. A stale guard.pid
+    can point at a recycled PID (guard crashed or the machine rebooted); the
+    OS may have given it to explorer.exe or anything else. is_pid_guard()
+    verifies liveness + command-line identity before we kill anything.
+    Returns True if the guard was killed (or the pid was stale/safe).
+    """
+    if not pid:
+        return True
+    try:
+        pid_int = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if not is_pid_guard(pid):
+        # Stale or recycled PID — never kill it. Treat as "handled": we must
+        # not taskkill an unrelated process.
+        common.log("kill_guard_pid: refusing to kill non-guard pid {}".format(pid))
+        return True
+    rc, _, _ = common.run_cmd(["taskkill", "/F", "/PID", str(pid_int)])
+    return rc == 0

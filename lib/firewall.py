@@ -56,14 +56,20 @@ def remove_block_by_full_name(rule_name_full):
     return False, (err or out or "netsh error").strip()
 
 
-def list_blocked():
-    """List existing KDQN-TimeShield rule NAMES (not program paths).
+def list_blocked(prefix=None):
+    """List existing KDQN rule NAMES (not program paths).
+
+    prefix controls which names match — default is the current FIREWALL_PREFIX
+    ("KDQN-TimeShield-"); pass prefix="KDQN-" to also catch legacy "KDQN
+    Security" rules (M11), which the modern prefix never matches and which a
+    rebranded machine otherwise keeps forever.
 
     Note: 'netsh advfirewall firewall show rule name=<prefix>all' is NOT a
     wildcard match — it looks for a rule literally named '<prefix>all', which
     does not exist. We must show ALL rules and filter by Name prefix.
     Returns a list of rule names (e.g. ['KDQN-TimeShield-Steam', ...]).
     """
+    prefix = prefix or _PREFIX
     rc, out, _ = common.run_cmd(
         ["netsh", "advfirewall", "firewall", "show", "rule", "name=all"],
         timeout=20,
@@ -75,6 +81,6 @@ def list_blocked():
         line = line.strip()
         if line.lower().startswith("rule name:"):
             name = line.split(":", 1)[1].strip()
-            if name.startswith(_PREFIX):
+            if name.lower().startswith(prefix.lower()):
                 rule_names.append(name)
     return rule_names

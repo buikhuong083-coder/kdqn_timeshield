@@ -30,13 +30,15 @@ def main():
 
     print("=== KDQN TimeShield Uninstall ===")
 
-    # 1) Kill running guard
+    # 1) Kill running guard. M3: only kill if the PID is actually a live guard
+    #    (is_pid_guard identity check) — a recycled PID after a crash/reboot
+    #    points at an unrelated process and must never be force-killed.
     try:
         if os.path.exists(common.GUARD_PID_FILE):
             with open(common.GUARD_PID_FILE, "r") as f:
                 pid = f.read().strip()
             if pid:
-                common.run_cmd(["taskkill", "/F", "/PID", pid])
+                windows.kill_guard_pid(pid)
             os.remove(common.GUARD_PID_FILE)
         print("[1] Guard stopped")
     except Exception as e:
@@ -55,6 +57,14 @@ def main():
     rule_names = firewall.list_blocked()
     deleted = 0
     for name in rule_names:
+        ok_fw, _ = firewall.remove_block_by_full_name(name)
+        if ok_fw:
+            deleted += 1
+    # M11: legacy "KDQN Security" installs created rules with the old "KDQN-"
+    # prefix. Those are never matched by list_blocked() (which filters on
+    # "KDQN-TimeShield-"), so a rebranded machine kept stale rules forever.
+    legacy = firewall.list_blocked(prefix="KDQN-")
+    for name in legacy:
         ok_fw, _ = firewall.remove_block_by_full_name(name)
         if ok_fw:
             deleted += 1
@@ -88,7 +98,21 @@ def main():
                 removed.append("logs/")
         except Exception:
             pass
-        print("[5] Retained app payload for installer cleanup.")
+
+        # H2b: GUI-driven uninstall has no Inno after it, so the payload must
+        # be removed here (unless --keep-app is set, i.e. Inno is orchestrating
+        # and will delete {app}\app via [UninstallDelete] after we exit).
+        keep_app = "--keep-app" in sys.argv
+        if not keep_app and os.path.exists(common.APP_DIR):
+            common.run_cmd(["icacls", common.APP_DIR, "/grant", "*S-1-5-32-544:F", "/T"])
+            try:
+                import shutil
+                shutil.rmtree(common.APP_DIR, ignore_errors=True)
+                removed.append("app/")
+            except Exception as e:
+                print("[5] Error deleting app dir:", e)
+
+        print("[5] {} app payload.".format("Retained for installer cleanup" if keep_app else "Deleted"))
         print("[6] Removed sensitive data files: {}".format(", ".join(removed) or "none present"))
     elif os.path.exists(common.APP_DIR):
         # Administrators only have M (no DELETE on directory) -> grant F before deleting

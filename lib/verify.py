@@ -68,12 +68,17 @@ def verify_preflight():
         if not os.path.isfile(sys.executable):
             return False, "Frozen executable missing: {}".format(sys.executable)
 
-        # 2) BASE_DIR writable
+        # 2) BASE_DIR writable — but DON'T fail when it doesn't exist yet:
+        #    the frozen Installer's very first job is config.make_secure() which
+        #    creates it. A preflight that requires BASE_DIR to already exist
+        #    makes the standalone Installer.exe (run outside Inno) fail before
+        #    it can create the very directory it's complaining about (H2c).
         try:
-            if not os.path.isdir(common.BASE_DIR):
-                return False, "Data directory missing: {}".format(common.BASE_DIR)
-            if not os.access(common.BASE_DIR, os.W_OK):
-                return False, "Data directory not writable: {}".format(common.BASE_DIR)
+            if os.path.isdir(common.BASE_DIR):
+                if not os.access(common.BASE_DIR, os.W_OK):
+                    return False, "Data directory not writable: {}".format(common.BASE_DIR)
+            else:
+                common.log("BASE_DIR does not exist yet — frozen install preflight treats as OK (will create)")
         except Exception as e:
             return False, "Cannot create/verify data directory {}: {}".format(common.BASE_DIR, e)
 
@@ -193,9 +198,12 @@ def verify_tasks():
 
 
 def verify_acl():
-    """Check data directory ACL: SYSTEM full + Administrators read/write.
+    r"""Check data directory ACL: SYSTEM full + Administrators read-only (RX).
 
     Advisory. Returns (ok, message).
+    Requires Administrators (RX) and SYSTEM (F) — NOT Modify: the write path is
+    the elevated GUI through open_write()/close_write(). Admins having Modify
+    here would silently defeat the ACL layer (H1).
     Parser handles BOTH output forms:
     - SID: *S-1-5-18:(OI)(CI)F and *S-1-5-32-544:(OI)(CI)RX
     - Name: NT AUTHORITY\SYSTEM:(OI)(CI)(F) and BUILTIN\Administrators:(OI)(CI)(R)
@@ -369,19 +377,34 @@ def verify_taskmgr():
     """
     try:
         import winreg
-        key = winreg.OpenKey(
-            winreg.HKEY_LOCAL_MACHINE,
-            r"Software\Microsoft\Windows\CurrentVersion\Policies\System",
-        )
-        expected = ["DisableTaskMgr", "DisableRegistryTools", "NoDispCPL", "DisableControlPanel"]
-        found = {}
-        for name in expected:
+
+        # DisableTaskMgr / DisableRegistryTools / NoDispCPL live under
+        # Policies\System; DisableControlPanel (post-M2) lives under
+        # Policies\Explorer. Read both keys and union the results.
+        _SYSTEM = r"Software\Microsoft\Windows\CurrentVersion\Policies\System"
+        _EXPLORER = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+
+        def _read_key(key_path, names):
+            out = {}
             try:
-                val, _ = winreg.QueryValueEx(key, name)
-                found[name] = val
+                key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path)
             except FileNotFoundError:
-                found[name] = None
-        winreg.CloseKey(key)
+                for n in names:
+                    out[n] = None
+                return out
+            try:
+                for n in names:
+                    try:
+                        val, _ = winreg.QueryValueEx(key, n)
+                        out[n] = val
+                    except FileNotFoundError:
+                        out[n] = None
+            finally:
+                winreg.CloseKey(key)
+            return out
+
+        found = _read_key(_SYSTEM, ["DisableTaskMgr", "DisableRegistryTools", "NoDispCPL"])
+        found.update(_read_key(_EXPLORER, ["DisableControlPanel"]))
         primary_ok = found.get("DisableTaskMgr") == 1
         secondary = {n: (v == 1) for n, v in found.items() if n != "DisableTaskMgr"}
         sec_count = sum(1 for v in secondary.values() if v)

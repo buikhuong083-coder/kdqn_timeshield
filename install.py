@@ -65,6 +65,48 @@ def ensure_elevated():
     sys.exit(1)
 
 
+def _read_password_from_env():
+    """Read a one-time admin password from the KDQN_TS_ADMIN_PASSWORD env var.
+
+    Used by the packaged/Inno flow (H2a): the Inno installer runs the frozen
+    Installer with a hidden console (runhidden + CREATE_NO_WINDOW), so input()
+    has no console to read from and the REQUIRED admin-password prompt would
+    raise EOFError and abort the whole install. Providing the password via env
+    lets CI/Inno supply it deterministically. Returns "" if unset (caller
+    falls back to interactive prompting).
+    """
+    return os.environ.get("KDQN_TS_ADMIN_PASSWORD", "").strip()
+
+
+def _prompt_password_interactive():
+    """Prompt for the admin password on the console (source-mode install.bat).
+
+    Returns the chosen password (non-empty). Raises SystemExit if the console
+    cannot read (e.g. running frozen). Packaged installs should set
+    KDQN_TS_ADMIN_PASSWORD instead — see _read_password_from_env.
+    """
+    while True:
+        try:
+            pw1 = input("Password: ").strip()
+        except EOFError:
+            print("ERROR: cannot read password from hidden console. Set "
+                  "KDQN_TS_ADMIN_PASSWORD and re-run, or run install.bat in a "
+                  "visible console.")
+            sys.exit(1)
+        if not pw1:
+            print("   Password cannot be empty!")
+            continue
+        try:
+            pw2 = input("Confirm password: ").strip()
+        except EOFError:
+            print("ERROR: cannot read password confirmation from hidden console.")
+            sys.exit(1)
+        if pw1 != pw2:
+            print("   Passwords do not match!")
+            continue
+        return pw1
+
+
 def _pythonw():
     """Return path to pythonw.exe. FAILS HARD if not found.
 
@@ -284,6 +326,21 @@ def main():
     print("   Preflight: OK")
     _mark("preflight OK")
 
+    # C2: warn if UAC is disabled — the protection model depends on the child
+    # not being able to elevate. If UAC is off, an admin-group child has a full
+    # token with a Yes-click; surface that clearly instead of silently promising
+    # a security boundary.
+    uac = common.uac_enabled()
+    if uac is False:
+        print("WARNING: UAC (User Account Control) appears DISABLED on this machine.")
+        print("         KDQN TimeShield's protection assumes the child cannot")
+        print("         elevate through UAC. With UAC off, a child that belongs to")
+        print("         the Administrators group can grant itself admin rights and")
+        print("         defeat the screen-time limit. Enable LUA or use a Standard")
+        print("         user account for the child.")
+    elif uac is None:
+        print("NOTE: could not read UAC state from the registry — assuming enabled.")
+
     # 1) Directory + ACL
     config.make_secure(update_acl=False)
     _append_install_log("[1/7] Data directory: {}".format(common.BASE_DIR))
@@ -324,16 +381,18 @@ def main():
         if "--noninteractive" in sys.argv:
             print("   ERROR: --noninteractive cannot be used — admin password is mandatory.")
             sys.exit(1)
-        while True:
-            pw1 = input("Password: ").strip()
-            if not pw1:
-                print("   Password cannot be empty!")
-                continue
-            pw2 = input("Confirm password: ").strip()
-            if pw1 != pw2:
-                print("   Passwords do not match!")
-                continue
-            break
+        # H2a: the packaged/Inno installer runs the frozen Installer with a
+        # hidden console, so `input()` raises EOFError. Read the password from
+        # the KDQN_TS_ADMIN_PASSWORD env var when present; otherwise fall back
+        # to interactive prompting (source-mode install.bat has a console).
+        pw1 = _read_password_from_env()
+        if not pw1:
+            if packaged:
+                print("   Packaged install requires the admin password via "
+                      "KDQN_TS_ADMIN_PASSWORD (hidden console has no input). "
+                      "Run install.bat for an interactive console instead.")
+                sys.exit(1)
+            pw1 = _prompt_password_interactive()
         with open(common.PASSWORD_PATH, "w", encoding="utf-8") as f:
             f.write(crypto.hash_password(pw1))
         print("[2/7] Admin password saved.")

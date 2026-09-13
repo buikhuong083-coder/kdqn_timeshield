@@ -118,6 +118,17 @@ class AdminApp:
     def _do_login(self):
         try:
             if config.check_password(self.pw.get()):
+                # C2: warn if UAC is disabled — the whole threat model assumes
+                # the child cannot elevate. Surface it once at login.
+                uac = common.uac_enabled()
+                if uac is False:
+                    messagebox.showwarning(
+                        "UAC disabled",
+                        "User Account Control appears DISABLED. A child in the "
+                        "Administrators group can grant itself admin rights and "
+                        "defeat the screen-time limit. Enable UAC or use a "
+                        "Standard account for the child.",
+                    )
                 self._destroy_all_children()
                 self._refresh_cfg()
                 self._build_tabs()
@@ -250,13 +261,14 @@ class AdminApp:
         # Stale-PID guard: only taskkill if the PID is still alive AND its
         # command line contains guard.py. After a crash or reboot the OS may
         # recycle the PID for an unrelated process — never kill that.
+        killed = False
         try:
             if os.path.exists(common.GUARD_PID_FILE):
                 with open(common.GUARD_PID_FILE, "r") as f:
                     pid = f.read().strip()
-                if pid and windows.is_pid_guard(pid):
-                    common.run_cmd(["taskkill", "/F", "/PID", pid])
-                # else: stale PID — drop the file without killing anything
+                if pid:
+                    killed = windows.kill_guard_pid(pid)
+                # else: no pid — nothing to kill
         except Exception:
             pass
         try:
@@ -264,6 +276,14 @@ class AdminApp:
                 os.remove(common.GUARD_PID_FILE)
         except Exception:
             pass
+        # H3: killing guard with /F is TerminateProcess — the guard's own
+        # cleanup_and_exit (which re-enables Task Manager) NEVER runs. So the
+        # admin-side kill is the place to restore session policies.
+        if killed:
+            try:
+                windows.set_taskmanager_disabled(False)
+            except Exception:
+                pass
 
     # ---------- Config ----------
     def _refresh_cfg(self):
@@ -372,7 +392,10 @@ class AdminApp:
             self.pause_btn.config(state="disabled")
             self.resume_btn.config(state="disabled")
 
-        # Lock game + web tabs while session is active
+        # Lock game + web edit controls while a session is active. The "Apply hosts
+        # now" button stays ENABLED during a session so the parent can push a
+        # block update immediately (M8) — previously it was disabled when active,
+        # making it dead.
         if hasattr(self, "add_game_btn"):
             st = "disabled" if session_active else "normal"
             self.add_game_btn.config(state=st)
@@ -382,7 +405,7 @@ class AdminApp:
             self.add_web_btn.config(state=st)
             self.remove_web_btn.config(state=st)
             self.web_new.config(state=st)
-            self.apply_hosts_btn.config(state=st)
+            self.apply_hosts_btn.config(state="normal")
 
     def _start_session(self):
         try:
@@ -448,6 +471,14 @@ class AdminApp:
         frozen = self.cfg.get("remaining_seconds", 0) or 0
         if frozen > 0:
             self._save(paused=False, deadline_epoch=int(time.time()) + frozen)
+            # M1: after Resume, re-apply the web block NOW instead of waiting up
+            # to 60s for the guard's periodic hosts re-assert. _do_pause already
+            # emptied the hosts zone instantly; leaving a 60s window after
+            # Resume would let the child load web games immediately.
+            try:
+                self._apply_hosts()
+            except Exception:
+                pass
             self._update_time_state()
             messagebox.showinfo("Resumed", "Timer is running.")
         else:
@@ -611,11 +642,20 @@ class AdminApp:
     def _apply_hosts(self):
         import lib.hosts as hosts
         _, effective_web = blocklists.get_effective_blocklists(self.cfg)
-        if self._is_session_active():
+        active = self._is_session_active()
+        paused = self.cfg.get("paused", True) and (self.cfg.get("remaining_seconds", 0) or 0) > 0
+        if active and not paused:
+            # M8: actually write the block zone now. Previously the button was
+            # disabled exactly when active, so it could never apply anything.
             ok = hosts.apply(effective_web, write=True)
             self.status_var.set("Hosts updated (ok={})".format(ok))
+        elif paused:
+            # Parent is using the machine — do NOT re-block web now; the guard
+            # already empties the zone on pause.
+            self.status_var.set("Session paused — hosts left open (will block on resume)")
         else:
-            self.status_var.set("Only applies during a session — will block when session starts")
+            # No session — nothing to enforce yet; guard applies on Start.
+            self.status_var.set("No active session — hosts will be applied when the session starts")
 
     def _build_log_tab(self):
         t = self.tab_log
@@ -733,8 +773,17 @@ class AdminApp:
     def _do_uninstall(self):
         if messagebox.askyesno("Confirm", "Uninstall KDQN TimeShield? Data folder, firewall rules, and hosts will be cleaned up."):
             self._kill_guard()
-            uninstall_target = common.get_frozen_uninstaller_path() if common.is_frozen() else common.get_script("uninstall.py")
-            uninstall_cmd = [uninstall_target, "--keep-app"] if common.is_frozen() else [sys.executable, uninstall_target]
+            if common.is_frozen():
+                # H2b: when the user uninstalls from the GUI there is NO Inno
+                # process afterward to delete the app payload — Uninstaller.exe
+                # --keep-app would leave app/ (4 exe + _internal) forever. So
+                # the GUI-driven uninstall must NOT pass --keep-app; the
+                # uninstaller then deletes APP_DIR itself.
+                uninstall_target = common.get_frozen_uninstaller_path()
+                uninstall_cmd = [uninstall_target]
+            else:
+                uninstall_target = common.get_script("uninstall.py")
+                uninstall_cmd = [sys.executable, uninstall_target]
             rc = common.run_cmd(uninstall_cmd)[0]
             messagebox.showinfo("Done", "Uninstall complete (exit code {}).".format(rc))
             self.root.destroy()

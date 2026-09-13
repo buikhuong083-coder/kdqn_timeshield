@@ -72,10 +72,16 @@ def get_script(name):
 
     Priority order:
     1. Frozen executable in APP_DIR (for guard_admin.py, guard.py, uninstall.py)
-    2. Source .py in APP_DIR (legacy source install)
-    3. Source .py in PROJECT_DIR (development)
+    2. Source .py in PROJECT_DIR (development) if we are RUNNING from the repo
+    3. Source .py in APP_DIR (legacy source install)
+
+    M11: previously APP_DIR was always preferred, so a dev who edited guard.py
+    in the repo and launched guard_admin.py from the repo accidentally spawned
+    the STALE installed copy. Now: if lib.common itself lives under PROJECT_DIR
+    (we are running from the repo), prefer PROJECT_DIR so dev edits take effect.
+    When running from the installed APP_DIR copy, keep preferring APP_DIR.
     """
-    # For frozen entry points, use the frozen executables
+    # Frozen entry points first (packaged install)
     if name == "guard_admin.py":
         frozen = get_frozen_admin_path()
         if os.path.exists(frozen):
@@ -89,12 +95,26 @@ def get_script(name):
         if os.path.exists(frozen):
             return frozen
 
+    # Running from the repo (lib.common's __file__ lives in PROJECT_DIR)?
+    running_from_repo = False
+    try:
+        mod_path = os.path.abspath(__file__)
+        if mod_path.startswith(os.path.abspath(PROJECT_DIR) + os.sep):
+            running_from_repo = True
+    except Exception:
+        pass
+
+    if running_from_repo:
+        p = os.path.join(PROJECT_DIR, name)
+        if os.path.exists(p):
+            return p
+
     # Fallback to installed source scripts
     p = os.path.join(APP_DIR, name)
     if os.path.exists(p):
         return p
 
-    # Fallback to project source
+    # Fallback to project source (last resort)
     return os.path.join(PROJECT_DIR, name)
 
 
@@ -202,3 +222,51 @@ def relaunch_elevated(args, cwd=None, wait=True):
 def monotonic_secs():
     """Monotonic seconds since boot — absolute reference for clock cross-check."""
     return time.monotonic()
+
+
+def uac_enabled():
+    """Return True if UAC (LUA) is enabled on this machine.
+
+    The whole threat model (C2) assumes the child CANNOT elevate because UAC
+    presents a credential prompt. If EnableLUA=0, UAC is off and any admin-group
+    member gets a full token with a Yes-click — every protection collapses.
+    Returns None when the registry is unreadable (non-Windows / not admin) so
+    callers can decide how to treat it. Read-only.
+    """
+    try:
+        import winreg
+        key = winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System",
+        )
+        try:
+            val, _ = winreg.QueryValueEx(key, "EnableLUA")
+            return val != 0
+        finally:
+            winreg.CloseKey(key)
+    except Exception:
+        return None
+
+
+def harden_file(path, admin_write=False):
+    """Restrict a single file to SYSTEM + Administrators, removing Everyone/Users.
+
+    Used for secret.key and admin.hash so the HMAC signing key and the admin
+    credential hash are NOT readable by the non-elevated child (the whole point
+    of the signature layer). Set admin_write=True when the elevated admin GUI
+    needs to rewrite the file (admin.hash for password rotation); the signing
+    key itself only needs read (guard verifies) plus SYSTEM for regeneration.
+
+    Best-effort: failures are logged, never raised — callers verify state via
+    verify_acl/verify. The ACE is written on the file directly (no OI/CI —
+    a file has no children); an explicit ACE overrides any inherited one.
+    """
+    if not os.path.exists(path):
+        return
+    admin_perm = "M" if admin_write else "R"
+    # /inheritance:r drops inherited ACEs so no Everyone/Users leaks in.
+    run_cmd(["icacls", path, "/inheritance:r"])
+    run_cmd(["icacls", path, "/remove", "*S-1-5-32-544"])
+    run_cmd(["icacls", path, "/remove", "*S-1-1-0"])
+    run_cmd(["icacls", path, "/grant", "*S-1-5-18:F",
+                                 "/grant", "*S-1-5-32-544:{}".format(admin_perm)])

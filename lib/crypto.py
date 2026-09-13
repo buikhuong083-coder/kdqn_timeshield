@@ -32,6 +32,10 @@ def load_secret(path=None) -> bytes:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as f:
         f.write(key)
+    # Never leave the signing key readable by Everyone/Users: the moment the
+    # key is readable the HMAC layer is defeated (C3). Restrict to SYSTEM +
+    # Administrators-read immediately after creation.
+    common.harden_file(path, admin_write=False)
     return key
 
 

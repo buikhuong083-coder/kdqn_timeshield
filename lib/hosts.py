@@ -35,7 +35,12 @@ def apply(domains, write=True):
     block_lines = []
     for d in domains:
         d = d.strip().lower()
-        if not d or " " in d or "/" in d or d.startswith("#"):
+        # Reject anything that isn't a bare hostname — this both filters
+        # garbage and blocks host-file injection (paths/ports/base64 payloads
+        # like "foo/../../something" or "evil.com:80"). A hosts entry with a
+        # "/", ":", "@", "\", whitespace, or leading "#" would be a comment
+        # or a malformed/injected line, never a real block.
+        if not d or any(c in d for c in ("/", ":", "@", "\\", " ", "#")):
             continue
         block_lines.append("0.0.0.0 {}".format(d))
 
