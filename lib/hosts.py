@@ -97,39 +97,9 @@ def ensure(domains):
     return ok2
 
 
-def current():
-    """Read the list of domains currently blocked in the KDQN TimeShield zone."""
-    try:
-        with open(HOSTS_PATH, "r", encoding="utf-8", errors="replace") as f:
-            content = f.read()
-    except FileNotFoundError:
-        return []
-    start = content.find(MARKER_START)
-    end = content.find(MARKER_END)
-    if start == -1 or end == -1 or end <= start:
-        return []
-    zone = content[start + len(MARKER_START):end]
-    domains = []
-    for line in zone.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split()
-        # Accept both the IPv4 ("0.0.0.0 domain") and IPv6 (":: domain") forms
-        # written by apply(); dedupe on the domain so each appears once.
-        if len(parts) >= 2 and parts[0] in ("0.0.0.0", "::"):
-            d = parts[1]
-            if d not in domains:
-                domains.append(d)
-    return domains
-
-
 if __name__ == "__main__":
     import sys
     import lib.blocklists as blocklists
     if "--dry-run" in sys.argv:
         print("HOSTS:", HOSTS_PATH)
-        print("Currently blocked:", current())
         print("Read-only check:", apply(blocklists.DEFAULT_WEB_BLOCKLIST, write=False))
-    else:
-        print("current:", current())

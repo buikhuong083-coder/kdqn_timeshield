@@ -7,7 +7,6 @@ maintain integrity (guard always knows where config is, machine-independent).
 import ctypes
 import os
 import sys
-import time
 from datetime import datetime
 
 PROGRAMDATA = os.environ.get("PROGRAMDATA", r"C:\ProgramData")
@@ -33,18 +32,6 @@ FIREWALL_PREFIX = "KDQN-TimeShield-"
 def is_frozen():
     """Return True if running in a PyInstaller frozen bundle."""
     return getattr(sys, "frozen", False)
-
-
-def _meipass():
-    """Return sys._MEIPASS if frozen, else None."""
-    return getattr(sys, "_MEIPASS", None)
-
-
-def get_frozen_exe_dir():
-    """Return the directory containing the frozen executable (for onedir bundles)."""
-    if is_frozen():
-        return os.path.dirname(sys.executable)
-    return None
 
 
 def get_frozen_admin_path():
@@ -217,11 +204,6 @@ def relaunch_elevated(args, cwd=None, wait=True):
     except Exception as e:
         log("relaunch_elevated fail: {}".format(e))
         return False
-
-
-def monotonic_secs():
-    """Monotonic seconds since boot — absolute reference for clock cross-check."""
-    return time.monotonic()
 
 
 def uac_enabled():

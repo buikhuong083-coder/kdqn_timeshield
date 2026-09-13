@@ -212,19 +212,6 @@ def save_config(cfg, path=None, acl=True):
             close_write()
 
 
-def set_password_admin(password, path=None):
-    """Write admin password hash. Swallows ACL errors (fallback: new file = unlocked)."""
-    path = path or common.PASSWORD_PATH
-    try:
-        if not os.path.exists(path):
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(crypto.hash_password(password))
-        return True
-    except PermissionError:
-        return False
-
-
 def check_password(password, path=None):
     """Verify admin password.
 

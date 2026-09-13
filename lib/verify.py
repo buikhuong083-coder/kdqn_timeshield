@@ -272,13 +272,14 @@ def verify_acl():
     return True, "ACL OK (SYSTEM full + Administrators M + Everyone RX, no inherited)"
 
 
-def verify_firewall(expected_names=None):
+def verify_firewall():
     """Check firewall rules exist.
 
     Advisory. Returns (ok, message).
     Uses netsh advfirewall firewall show rule name=all verbose — keyword "all"
     to list all rules, then filter Name starting with KDQN-TimeShield-.
-    Does NOT use list_blocked() — it looks for rules named literally "KDQN-TimeShield-all".
+    (The old "expected_names" parameter and rule_name_expected helper were dead
+    code — no caller ever passed them — and are removed.)
     """
     rc, out, err = common.run_cmd(
         ["netsh", "advfirewall", "firewall", "show", "rule", "name=all", "verbose"],
@@ -288,42 +289,26 @@ def verify_firewall(expected_names=None):
         return False, "Cannot run netsh firewall show rule: {}".format(err.strip()[:120])
 
     # Parse output: rule blocks separated by blank line, each starts with "Rule Name:"
-    kdqn_rules = []
+    kdqn_rules = 0
     current_name = None
-    current_program = None
     for line in out.splitlines():
         line = line.strip()
         if not line:
             # End of block
             if current_name and current_name.startswith(common.FIREWALL_PREFIX):
-                kdqn_rules.append((current_name, current_program))
+                kdqn_rules += 1
             current_name = None
-            current_program = None
             continue
         if line.lower().startswith("rule name:"):
             current_name = line.split(":", 1)[1].strip()
-        elif line.lower().startswith("program:"):
-            current_program = line.split(":", 1)[1].strip()
     # Handle last block
     if current_name and current_name.startswith(common.FIREWALL_PREFIX):
-        kdqn_rules.append((current_name, current_program))
+        kdqn_rules += 1
 
-    if not kdqn_rules:
+    if kdqn_rules == 0:
         return False, "No firewall rules found matching KDQN-TimeShield-"
 
-    if expected_names:
-        kdqn_names = {name for name, _ in kdqn_rules}
-        missing = [n for n in expected_names if rule_name_expected(n) not in kdqn_names]
-        if missing:
-            return False, "Missing firewall rules for: {}".format(", ".join(missing))
-
-    return True, "Found {} firewall rule(s) matching KDQN-TimeShield-".format(len(kdqn_rules))
-
-
-def rule_name_expected(name):
-    """Return expected KDQN-TimeShield rule name for a display name."""
-    clean = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
-    return "{}{}".format(common.FIREWALL_PREFIX, clean)
+    return True, "Found {} firewall rule(s) matching KDQN-TimeShield-".format(kdqn_rules)
 
 
 def verify_hosts(expected_domains):

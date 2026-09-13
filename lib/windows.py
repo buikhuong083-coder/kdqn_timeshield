@@ -61,17 +61,6 @@ def kill_process(name):
     return False, err.strip() or "failed to block {}".format(name)
 
 
-def get_process_path(name):
-    """Find the executable path of a process via wmic (if available)."""
-    rc, out, _ = common.run_cmd(
-        ["wmic", "process", "where", "name='{}.exe'".format(name), "get", "ExecutablePath", "/value"],
-        timeout=15,
-    )
-    for line in out.splitlines():
-        line = line.strip()
-        if line.lower().startswith("executablepath="):
-            return line.split("=", 1)[1].strip()
-    return ""
 
 
 def is_pid_guard(pid):
