@@ -42,7 +42,12 @@ def apply(domains, write=True):
         # or a malformed/injected line, never a real block.
         if not d or any(c in d for c in ("/", ":", "@", "\\", " ", "#")):
             continue
+        # M6: block BOTH IPv4 and IPv6. A hosts entry of "0.0.0.0 domain" alone
+        # lets IPv6-only (AAAA) resolution through (the browser tries AAAA then
+        # falls back to the real IPv6). Mapping to "::" too null-routes the AAAA
+        # path so the block holds on dual-stack networks.
         block_lines.append("0.0.0.0 {}".format(d))
+        block_lines.append(":: {}".format(d))
 
     new_zone = "\n".join([MARKER_START] + block_lines + [MARKER_END]) if block_lines else \
         MARKER_START + "\n" + MARKER_END
@@ -110,8 +115,12 @@ def current():
         if not line or line.startswith("#"):
             continue
         parts = line.split()
-        if len(parts) >= 2 and parts[0] == "0.0.0.0":
-            domains.append(parts[1])
+        # Accept both the IPv4 ("0.0.0.0 domain") and IPv6 (":: domain") forms
+        # written by apply(); dedupe on the domain so each appears once.
+        if len(parts) >= 2 and parts[0] in ("0.0.0.0", "::"):
+            d = parts[1]
+            if d not in domains:
+                domains.append(d)
     return domains
 
 

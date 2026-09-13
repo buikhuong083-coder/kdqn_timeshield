@@ -8,6 +8,20 @@ import lib.common as common
 
 _IMAGE_HEADER_RE = re.compile(r"^\S+\s+\d+\s+\d+\s+(.*?)\s+([A-Za-z]:\\\S+)$", re.IGNORECASE)
 
+_SYSTEM_ROOT = os.environ.get("SystemRoot", r"C:\Windows")
+
+
+def _SYSTEM32(exe):
+    """Absolute path to a System32 tool, e.g. tasklist.exe.
+
+    M7: bare tool names (tasklist/taskkill/wmic) resolve via the process's own
+    directory first on Windows CreateProcess — a child who writes a fake
+    tasklist.exe into the pythonw.exe install dir (per-user Python) would have
+    the ELEVATED guard execute their binary (or none) and silently disable
+    process blocking. Pinning the System32 path removes that hijack vector.
+    """
+    return os.path.join(_SYSTEM_ROOT, "System32", exe)
+
 
 def lock_workstation():
     """Lock the Windows screen (LockWorkStation). Returns True on success."""
@@ -25,7 +39,7 @@ def get_running_processes():
     returned an empty set, so the kill loop "blocked nothing" with no signal.
     On failure return (set(), False); on success (set, True).
     """
-    rc, out, _ = common.run_cmd(["tasklist", "/FO", "CSV", "/NH"])
+    rc, out, _ = common.run_cmd([_SYSTEM32("tasklist.exe"), "/FO", "CSV", "/NH"])
     if rc != 0:
         return set(), False
     names = set()
@@ -41,7 +55,7 @@ def get_running_processes():
 def kill_process(name):
     """Kill a process by name (.exe appended automatically if missing). Returns (ok, message)."""
     image = name if name.lower().endswith(".exe") else name + ".exe"
-    rc, _, err = common.run_cmd(["taskkill", "/F", "/T", "/IM", image])
+    rc, _, err = common.run_cmd([_SYSTEM32("taskkill.exe"), "/F", "/T", "/IM", image])
     if rc == 0:
         return True, "blocked {}".format(name)
     return False, err.strip() or "failed to block {}".format(name)
@@ -75,7 +89,7 @@ def is_pid_guard(pid):
         return False
     # Liveness check via tasklist filter
     rc, out, _ = common.run_cmd(
-        ["tasklist", "/FI", "PID eq {}".format(pid_int), "/FO", "CSV", "/NH"],
+        [_SYSTEM32("tasklist.exe"), "/FI", "PID eq {}".format(pid_int), "/FO", "CSV", "/NH"],
         timeout=10,
     )
     if rc != 0 or not out or not out.strip():
@@ -84,8 +98,9 @@ def is_pid_guard(pid):
     if not out.strip().startswith('"'):
         return False
     # Prefer command-line identity, but accept the frozen Guard image name.
+    _ps = os.path.join(_SYSTEM_ROOT, r"System32\WindowsPowerShell\v1.0\powershell.exe")
     rc2, out2, _ = common.run_cmd(
-        ["powershell", "-NoProfile", "-Command",
+        [_ps, "-NoProfile", "-Command",
          "(Get-CimInstance Win32_Process -Filter 'ProcessId={}' -ErrorAction SilentlyContinue).CommandLine".format(pid_int)],
         timeout=10,
     )
@@ -191,5 +206,5 @@ def kill_guard_pid(pid):
         # not taskkill an unrelated process.
         common.log("kill_guard_pid: refusing to kill non-guard pid {}".format(pid))
         return True
-    rc, _, _ = common.run_cmd(["taskkill", "/F", "/PID", str(pid_int)])
+    rc, _, _ = common.run_cmd([_SYSTEM32("taskkill.exe"), "/F", "/PID", str(pid_int)])
     return rc == 0

@@ -1,7 +1,9 @@
 # KDQN TimeShield — Full Codebase Review
 
-Ngày review: 2026-09-13 · Commit HEAD: `28f662f`
+Ngày review: 2026-09-13 · Commit HEAD lúc review: `28f662f`
 Phương pháp: 5-lens independent review (threat-model, bugs/logic, git-history, cross-reference, contracts) + verified từng điểm quan trọng trên mã nguồn.
+
+> **Trạng thái sửa (commit `b7d1833` + follow-up):** các mục C1–C4, H1–H4, M1–M4, M7–M9, M11, C2, M6 (IPv6 + Brave), M2 đã được sửa. Các mục còn mở: M5 (rename-bypass — known limitation), M10 (false positive deadlock), M6 (browser-portable/VPN — vốn vượt khả năng app), một số cosmetic. Chi tiết cho từng mục ở mục "Ưu tiên sửa".
 
 ## Bối cảnh / Threat model
 
@@ -97,3 +99,17 @@ Password PBKDF2 (khoá đúng), atomic write config (mkstemp+move), `is_pid_guar
 3. **Xác thực môi trường UAC** (C2) — kiểm tra + cảnh báo, khuyến nghị standard-user account.
 4. **Logic guard/GUI** (H3/H4/M1/M2/M3) — restore policies, break sau lock, re-apply hosts, đúng registry key, PID identity.
 5. **Packaged path** (H2) — xử lý `input()` password, GUI-uninstall dọn APP_DIR, clean-VM test.
+
+---
+
+## Trạng thái sau khi sửa (commit `b7d1833` + follow-up)
+
+| Mục | Trạng thái | Ghi chú |
+|-----|-----------|---------|
+| C1, C2, C3, C4 | ✅ Đã sửa | persistence, UAC warning, secret hardened, fail-closed password |
+| H1, H2a/b/c, H3, H4 | ✅ Đã sửa | ACL RX, Inno password env, GUI-uninstall payload, preflight BASE_DIR, policy restore, clock-drift break |
+| M1, M2, M3, M4 | ✅ Đã sửa | resume hosts, Explorer key, kill_guard_pid, no auto-create key |
+| M7, M8, M9, M11 | ✅ Đã sửa | System32 paths + enumeration log, apply-hosts active, fail-closed block, get_script/legacy rules |
+| M6 | 🔶 Một phần | thêm IPv6 `::` + Brave; còn portable-browser/VPN (vượt khả năng app) |
+| M5 | ❌ Không sửa | rename-bypass = known limitation (README thừa nhận); firewall-path chỉ install-time |
+| M10 | ❌ Không sửa | false positive — `subprocess.run(capture_output=True)` = communicate(), không deadlock |
