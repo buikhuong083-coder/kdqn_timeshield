@@ -3,7 +3,16 @@
 Ngày review: 2026-09-13 · Commit HEAD lúc review: `28f662f`
 Phương pháp: 5-lens independent review (threat-model, bugs/logic, git-history, cross-reference, contracts) + verified từng điểm quan trọng trên mã nguồn.
 
-> **Trạng thái sửa (commit `b7d1833` + follow-up):** các mục C1–C4, H1–H4, M1–M4, M7–M9, M11, C2, M6 (IPv6 + Brave), M2 đã được sửa. Các mục còn mở: M5 (rename-bypass — known limitation), M10 (false positive deadlock), M6 (browser-portable/VPN — vốn vượt khả năng app), một số cosmetic. Chi tiết cho từng mục ở mục "Ưu tiên sửa".
+> **Trạng thái sửa (5 commits: `1a15cce` `c99db30` `f311b95` `4a05928` `b7d1833`):**
+> - C3/C4/H1 (khóa bí mật, ACL RX, fail-closed) — đã sửa.
+> - C1 **đã revert** về thiết kế gốc (lock 1 lần rồi exit) theo clarif của user:
+>   đứa trẻ không biết password login, nên không cần persistent lock/autostart.
+> - C2 (cảnh báo UAC) — đã thêm cảnh báo; giới hạn mô hình đúng nghĩa là trẻ
+>   phải ở tài khoản Standard (xem README threat model).
+> - H1–H4, M1–M4, M6–M9, M11 — đã sửa/xử lý. M5, M10 là known-limit/false-positive.
+> - **Chưa verify runtime trên Windows** — xem `TESTING_WINDOWS.md`. Môi trường
+>   dev là Linux; logic thuần PASS selftest nhưng icacls/winreg/netsh/taskkill/
+>   tkinter/Inno chưa chạy thật.
 
 ## Bối cảnh / Threat model
 
