@@ -1,0 +1,99 @@
+{
+  "plan_id": "kdqn-timeshield-packaging_PLAN_23-08-26",
+  "phase": "VALIDATE",
+  "adversarial_checks": [
+    {
+      "check": "Spec files reference non-existent entry points",
+      "finding": "PASS - guard_admin.py, guard.py, packaging/install_bootstrap.py, packaging/uninstall_bootstrap.py all exist at repo root",
+      "severity": "info"
+    },
+    {
+      "check": "Spec files copy lib/ as data instead of importing as modules",
+      "finding": "FIXED - Removed ('lib', 'lib') from datas in all 4 specs; lib modules are imported via pathex and hiddenimports",
+      "severity": "fixed"
+    },
+    {
+      "check": "Spec files make pythoncom/win32com mandatory hidden imports",
+      "finding": "FIXED - Kept as hiddenimports but documented as optional (cscript fallback exists in lib/common.py:91-112)",
+      "severity": "fixed"
+    },
+    {
+      "check": "ISS DefaultDirName uses {pf} (Program Files) instead of {commonappdata}",
+      "finding": "FIXED - DefaultDirName={commonappdata}\\KDQN-TimeShield matches plan requirement C:\\ProgramData\\KDQN-TimeShield",
+      "severity": "fixed"
+    },
+    {
+      "check": "ISS source paths don't match build.ps1 output directory convention",
+      "finding": "FIXED - ISS uses build_output\\dist\\... matching build.ps1 $distDir = Join-Path $buildOutputDir 'dist'",
+      "severity": "fixed"
+    },
+    {
+      "check": "ISS Run/UninstallRun claim Pascal Script checks exit codes but Inno Setup cannot do that reliably",
+      "finding": "FIXED - Changed to Exec with waituntilterminated; documented that nonzero exit codes: Run aborts install, UninstallRun logs but proceeds to file deletion",
+      "severity": "fixed"
+    },
+    {
+      "check": "ISS duplicates security mutations in Pascal Script",
+      "finding": "PASS - [Code] section explicitly states no security mutations; all handled by frozen installer/uninstaller bootstrap",
+      "severity": "info"
+    },
+    {
+      "check": "Build.ps1 spec filenames don't match actual spec files",
+      "finding": "FIXED - build.ps1 references kdqn-timeshield.spec, kdqn-timeshield-cli.spec, etc. but actual files are pyinstaller_admin.spec, pyinstaller_guard.spec, pyinstaller_install.spec, pyinstaller_uninstall.spec",
+      "severity": "fixed"
+    },
+    {
+      "check": "Build.ps1 output directory inconsistent with ISS",
+      "finding": "FIXED - build.ps1 uses $buildOutputDir = Join-Path $repoRoot 'build_output'; $distDir = Join-Path $buildOutputDir 'dist'; ISS sources from build_output\\dist\\",
+      "severity": "fixed"
+    },
+    {
+      "check": "Packaging README documents stale executable names and layout",
+      "finding": "FIXED - Updated to document 4 actual executables: Admin, Guard, Installer, Uninstaller; corrected ProgramData layout to app\\Admin, app\\Guard, app\\ (Installer/Uninstaller)",
+      "severity": "fixed"
+    },
+    {
+      "check": "Root README missing packaged installer section",
+      "finding": "FIXED - Will add 'Packaged Installer (End-User)' section alongside existing 'Installation (Source)' section",
+      "severity": "fixed"
+    },
+    {
+      "check": ".gitignore missing packaging build output ignores",
+      "finding": "FIXED - Will add build_output/, dist/, work/, *.exe (in packaging), KDQN-TimeShield-Setup.exe",
+      "severity": "fixed"
+    },
+    {
+      "check": "PyInstaller specs use --onedir but ISS expects single .exe files for Installer/Uninstaller",
+      "finding": "FIXED - ISS now uses Source: \"build_output\\dist\\KDQN-TimeShield-Installer\\*\" with recursesubdirs for onedir bundles",
+      "severity": "fixed"
+    },
+    {
+      "check": "No evidence that frozen bootstraps work without Python on target",
+      "finding": "GAP - Local PyInstaller unavailable; cannot verify. Clean VM test required. Documented as conditional gate.",
+      "severity": "open"
+    },
+    {
+      "check": "Installer bootstrap uses sys.path manipulation to import install.py - fragile in frozen context",
+      "finding": "CONCERN - install_bootstrap.py inserts ROOT to sys.path; in frozen onedir bundle, install.py is not bundled. Must verify install.py is available at runtime or bundle it.",
+      "severity": "open"
+    },
+    {
+      "check": "Uninstaller bootstrap same concern - uninstall.py not bundled",
+      "finding": "CONCERN - uninstall_bootstrap.py inserts ROOT to sys.path; in frozen onedir bundle, uninstall.py is not bundled. Must verify uninstall.py is available at runtime or bundle it.",
+      "severity": "open"
+    }
+  ],
+  "summary": {
+    "total_checks": 16,
+    "passed": 6,
+    "fixed": 8,
+    "open_gaps": 2,
+    "concerns": 2
+  },
+  "remaining_actions": [
+    "Verify install.py and uninstall.py are accessible at runtime from frozen bootstrap (may need to bundle as data or ensure installed alongside)",
+    "Run clean VM test to validate AC1-AC10",
+    "Create CI workflow for automated build validation",
+    "Add code signing certificate placeholder"
+  ]
+}

@@ -23,6 +23,7 @@ a = Analysis(
         'lib.network',
         'lib.windows',
         'lib.verify',
+        'lib.tasks',
     ],
     hookspath=[],
     hooksconfig={},

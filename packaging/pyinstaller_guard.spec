@@ -14,10 +14,6 @@ a = Analysis(
     binaries=[],
     datas=[],  # lib/ is imported as Python modules, not copied as data
     hiddenimports=[
-        # GUI (only for --debug mode overlay)
-        'tkinter',
-        'tkinter.ttk',
-        'tkinter.messagebox',
         # lib modules (evidence-based from source imports)
         'lib.blocklists',
         'lib.common',
@@ -28,6 +24,7 @@ a = Analysis(
         'lib.crypto',
         'lib.firewall',
         'lib.verify',
+        'lib.tasks',
     ],
     hookspath=[],
     hooksconfig={},

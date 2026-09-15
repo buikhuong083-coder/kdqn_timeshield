@@ -1,16 +1,8 @@
 # -*- coding: utf-8 -*-
-"""KDQN TimeShield admin GUI.
+"""KDQN TimeShield administrator interface.
 
-Elevated-only (UAC required). Features:
-- Login with admin password (required).
-- Set screen time (minutes) for child; spawn guard; Reset.
-- Pause / resume enforcement (password-gated).
-- Add/remove game processes and web game domains.
-- View logs.
-- Change password / uninstall.
-- Auto-lock after ~3 minutes of inactivity.
-
-All config writes go through config.save_config() (HMAC-signed + ACL-protected).
+The GUI edits signed state and asks the protected scheduler task to reconcile
+it. It never owns, spawns, or terminates the persistent guard process.
 """
 import os
 import subprocess
@@ -26,36 +18,32 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 import lib.blocklists as blocklists
 import lib.common as common
 import lib.config as config
+import lib.tasks as tasks
 import lib.windows as windows
 
 
 def require_elevated():
-    """Ensure running elevated. If not, auto-elevate via UAC (relaunch_elevated).
-
-    Previously printed an error then exited — causing a flash-and-close cmd window
-    on double-click (python.exe error) or silent failure under pythonw.exe.
-    Now auto-requests UAC like the install flow.
-    """
+    """Relaunch through UAC when the GUI is not elevated."""
     if common.is_elevated():
         return True
     relaunch_target = [] if common.is_frozen() else [common.get_script("guard_admin.py")]
     ok = common.relaunch_elevated(relaunch_target)
     if not ok:
-        print("Could not elevate to Administrator. Right-click guard_admin.py -> Run as administrator.")
-    sys.exit(0 if ok else 1)
+        print("Could not elevate to Administrator. Run the admin GUI as administrator.")
+    raise SystemExit(0 if ok else 1)
 
 
 def read_log_tail(lines=200):
     """Read the tail of the most recent log file."""
     try:
         files = sorted(
-            f for f in os.listdir(common.LOG_DIR)
-            if f.startswith("kdqntimeshield-") and f.endswith(".log")
+            name for name in os.listdir(common.LOG_DIR)
+            if name.startswith("kdqntimeshield-") and name.endswith(".log")
         )
     except OSError:
         return "(no logs yet)"
@@ -63,31 +51,17 @@ def read_log_tail(lines=200):
         return "(no logs yet)"
     path = os.path.join(common.LOG_DIR, files[-1])
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            content = f.read()
-        lines_list = content.splitlines()
-        return "\n".join(lines_list[-lines:])
-    except Exception as e:
-        return "Error reading log: {}".format(e)
-
-
-def _find_pythonw():
-    exe = sys.executable
-    if exe.lower().endswith("python.exe"):
-        pw = exe[:-10] + "pythonw.exe"
-        if os.path.exists(pw):
-            return pw
-    pw2 = os.path.join(os.path.dirname(exe), "pythonw.exe")
-    if os.path.exists(pw2):
-        return pw2
-    return None
+        with open(path, "r", encoding="utf-8") as stream:
+            return "\n".join(stream.read().splitlines()[-lines:])
+    except Exception as exc:
+        return "Error reading log: {}".format(exc)
 
 
 class AdminApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("KDQN TimeShield — Setup")
-        self.root.geometry("760x560")
+        self.root.title("KDQN TimeShield - Setup")
+        self.root.geometry("780x610")
         self.root.resizable(True, True)
 
         self.cfg = {}
@@ -96,11 +70,11 @@ class AdminApp:
         self._idle_timer_id = None
         self._time_timer_id = None
         self._last_activity = 0.0
+        self._last_reconcile = None
 
         self._build_login()
         self._refresh_cfg()
 
-    # ---------- Login screen ----------
     def _build_login(self):
         frame = tk.Frame(self.root, padx=40, pady=40)
         frame.pack(expand=True)
@@ -108,7 +82,7 @@ class AdminApp:
         tk.Label(frame, text="Admin password", font=("Segoe UI", 11)).pack(pady=(10, 6))
         self.pw = tk.Entry(frame, show="*", font=("Consolas", 12), width=24)
         self.pw.pack()
-        self.pw.bind("<Return>", lambda e: self._do_login())
+        self.pw.bind("<Return>", lambda _event: self._do_login())
         self.login_btn = tk.Button(frame, text="Login", command=self._do_login, width=18)
         self.login_btn.pack(pady=12)
         self.err_var = tk.StringVar(value="")
@@ -116,23 +90,31 @@ class AdminApp:
         self.pw.focus_set()
 
     def _do_login(self):
-        try:
-            if config.check_password(self.pw.get()):
-                self._destroy_all_children()
+        if config.check_password(self.pw.get()):
+            self._destroy_all_children()
+            try:
                 self._refresh_cfg()
                 self._build_tabs()
                 self._start_idle_timer()
-            else:
-                self.err_var.set("Wrong password!")
-        except Exception as e:
-            messagebox.showerror("Login error", str(e))
+            except Exception as exc:
+                common.log("admin screen build failed after login: {}".format(exc), tag="ADMIN")
+                self._destroy_all_children()
+                self._build_login()
+                self.err_var.set("Could not open the admin screen. Check the log.")
+        else:
+            self.err_var.set("Wrong password or password file unavailable.")
 
     def _destroy_all_children(self):
         self._stop_idle_timer()
         for child in self.root.winfo_children():
             child.destroy()
+        # Do not reuse Tk widgets that were destroyed during relogin.
+        for name in (
+                "blocking_var", "blocking_toggle", "discord_var", "discord_cb",
+                "countdown_var", "countdown_toggle",
+        ):
+            self.__dict__.pop(name, None)
 
-    # ---------- Auto-lock on inactivity (B) ----------
     def _start_idle_timer(self):
         self._last_activity = time.time()
         self.root.bind_all("<Key>", self._on_activity)
@@ -140,7 +122,7 @@ class AdminApp:
         self.root.bind_all("<Motion>", self._on_activity)
         self._schedule_idle_check()
 
-    def _on_activity(self, event=None):
+    def _on_activity(self, _event=None):
         self._last_activity = time.time()
 
     def _schedule_idle_check(self):
@@ -151,7 +133,6 @@ class AdminApp:
     def _check_idle(self):
         try:
             if time.time() - self._last_activity > 180:
-                self.status_var.set("Auto-locked due to inactivity")
                 self._destroy_all_children()
                 self._build_login()
                 return
@@ -161,11 +142,17 @@ class AdminApp:
 
     def _stop_idle_timer(self):
         if self._idle_timer_id:
-            self.root.after_cancel(self._idle_timer_id)
+            try:
+                self.root.after_cancel(self._idle_timer_id)
+            except tk.TclError:
+                pass
         self._idle_timer_id = None
         if self._time_timer_id:
-            self.root.after_cancel(self._time_timer_id)
-            self._time_timer_id = None
+            try:
+                self.root.after_cancel(self._time_timer_id)
+            except tk.TclError:
+                pass
+        self._time_timer_id = None
         try:
             self.root.unbind_all("<Key>")
             self.root.unbind_all("<Button>")
@@ -185,8 +172,8 @@ class AdminApp:
         except tk.TclError:
             pass
 
-    # ---------- Password gate for sensitive buttons (A) ----------
-    def _ask_password(self, callback, *args):
+    def _ask_password(self, callback, *args, pass_password=False):
+        """Run a sensitive callback only after a valid admin password."""
         top = tk.Toplevel(self.root)
         top.title("Confirm password")
         top.transient(self.root)
@@ -195,147 +182,238 @@ class AdminApp:
 
         tk.Label(top, text="Admin password:", font=("Segoe UI", 11)).pack(padx=20, pady=(16, 6))
         pw_var = tk.StringVar()
-        e = tk.Entry(top, show="*", textvariable=pw_var, font=("Consolas", 12), width=20)
-        e.pack(padx=20, pady=4)
-        e.focus_set()
-        err_var = tk.StringVar(value="")
-        tk.Label(top, textvariable=err_var, fg="#c0392b").pack(pady=(4, 0))
+        entry = tk.Entry(top, show="*", textvariable=pw_var, font=("Consolas", 12), width=20)
+        entry.pack(padx=20, pady=4)
+        entry.focus_set()
+        error = tk.StringVar(value="")
+        tk.Label(top, textvariable=error, fg="#c0392b").pack(pady=(4, 0))
 
         def verify():
-            if config.check_password(pw_var.get()):
+            password = pw_var.get()
+            if not password:
+                error.set("Enter the admin password.")
+                return
+            if config.check_password(password):
                 top.destroy()
-                callback(*args)
+                if pass_password:
+                    callback(password, *args)
+                else:
+                    callback(*args)
             else:
-                err_var.set("Wrong password!")
+                error.set("Change was not applied.")
 
-        e.bind("<Return>", lambda ev: verify())
-        tk.Button(top, text="Confirm", command=verify, width=14).pack(pady=(8, 16))
+        entry.bind("<Return>", lambda _event: verify())
+        top.bind("<Escape>", lambda _event: top.destroy())
+        buttons = tk.Frame(top)
+        buttons.pack(pady=(8, 16))
+        tk.Button(buttons, text="Confirm", command=verify, width=12).pack(side="left", padx=4)
+        tk.Button(buttons, text="Cancel", command=top.destroy, width=12).pack(side="left", padx=4)
 
-    # ---------- Spawn / kill guard ----------
-    def _spawn_guard(self, debug=False):
-        if common.is_frozen():
-            guard_exe = common.get_guard_executable()
-            if not guard_exe or not os.path.exists(guard_exe):
-                messagebox.showerror("Error", "Frozen Guard executable not found:\n{}".format(common.get_frozen_guard_path()))
-                return
-            cmd = [guard_exe]
-            if debug:
-                cmd.append("--debug")
-            # Guard is built as a console app (so --debug output is visible);
-            # hide the console in production or the child can see and close
-            # it — closing the console kills the guard.
-            flags = 0 if debug else subprocess.CREATE_NO_WINDOW
-        elif debug:
-            # Debug mode: use python.exe (visible console) + --debug flag so
-            # the admin can see logs/tracebacks live when diagnosing.
-            python_exe = sys.executable
-            if not python_exe.lower().endswith("python.exe"):
-                python_exe = python_exe[:-10] + "python.exe" if python_exe.lower().endswith("pythonw.exe") else python_exe
-            cmd = [python_exe, common.get_script("guard.py"), "--debug"]
-            flags = 0  # leave console visible
-        else:
-            pythonw = _find_pythonw()
-            if pythonw is None:
-                messagebox.showerror("Error", "pythonw.exe not found — cannot start guard.")
-                return
-            cmd = [pythonw, common.get_script("guard.py")]
-            flags = subprocess.CREATE_NO_WINDOW
-        try:
-            subprocess.Popen(cmd, creationflags=flags)
-            self.status_var.set("Guard started" + (" (debug)" if debug else ""))
-        except Exception as e:
-            messagebox.showerror("Error", "Could not start guard: {}".format(e))
-
-    def _kill_guard(self):
-        # Stale-PID guard: only taskkill if the PID is still alive AND its
-        # command line contains guard.py. After a crash or reboot the OS may
-        # recycle the PID for an unrelated process — never kill that.
-        try:
-            if os.path.exists(common.GUARD_PID_FILE):
-                with open(common.GUARD_PID_FILE, "r") as f:
-                    pid = f.read().strip()
-                if pid and windows.is_pid_guard(pid):
-                    common.run_cmd(["taskkill", "/F", "/PID", pid])
-                # else: stale PID — drop the file without killing anything
-        except Exception:
-            pass
-        try:
-            if os.path.exists(common.GUARD_PID_FILE):
-                os.remove(common.GUARD_PID_FILE)
-        except Exception:
-            pass
-
-    # ---------- Config ----------
     def _refresh_cfg(self):
         self.cfg, self.cfg_ok = config.load_validated()
         self._sync_discord_checkbox()
+        self._sync_blocking_state()
+        self._sync_countdown_checkbox()
 
-    def _save(self, **updates):
-        """Update config, sign, write. Returns True on success."""
-        cfg = dict(self.cfg)
-        cfg.update(updates)
-        config.save_config(cfg)
+    def _save(self, timer_update=False, **updates):
+        """Sign and atomically save config; return False on any failure."""
+        candidate = dict(self.cfg)
+        candidate.update(updates)
+        try:
+            config.save_config(
+                candidate,
+                preserve_runtime_state=not timer_update,
+            )
+        except Exception as exc:
+            self.status_var.set("Save failed: {}".format(exc))
+            messagebox.showerror("Save error", "Could not save the signed configuration:\n{}".format(exc))
+            return False
         self._refresh_cfg()
         self.status_var.set("Saved " + common.now_str())
-        self.root.after(4000, lambda: self.status_var.set(""))
+        try:
+            self.root.after(4000, lambda: self.status_var.set(""))
+        except Exception:
+            pass
         return True
 
-    # ---------- Tabs ----------
+    def _run_guard_now(self):
+        """Request the existing protected task to run; never spawn a process."""
+        try:
+            ok, message = tasks.run_task()
+        except Exception as exc:
+            ok, message = False, str(exc)
+        if ok:
+            self.status_var.set("Guard task requested")
+        else:
+            self.status_var.set("Guard task error: {}".format(message))
+        return ok, message
+
+    def _reconcile_blocking(self):
+        try:
+            import guard
+            result = guard.reconcile_blocking(self.cfg, config_ok=self.cfg_ok)
+        except Exception as exc:
+            result = {"ok": False, "channels": {"guard": {"status": "failed", "message": str(exc)}}}
+        self._last_reconcile = result
+        return bool(result.get("ok", False)), result
+
+    @staticmethod
+    def _format_reconcile(result):
+        lines = []
+        for name, detail in result.get("channels", {}).items():
+            status = str(detail.get("status", "unknown")).upper()
+            message = detail.get("message", "")
+            lines.append("{}: {}{}".format(name.capitalize(), status, " - " + str(message) if message else ""))
+        return "\n".join(lines) or "No channel result returned."
+
+    def _reconcile_and_report(self, action="updated"):
+        ok, result = self._reconcile_blocking()
+        if ok:
+            self.status_var.set("Blocking {}".format(action))
+            return True
+        self.status_var.set("Blocking {} - attention required".format(action))
+        messagebox.showwarning(
+            "Blocking requires attention",
+            "The desired setting was saved, but enforcement is not fully confirmed.\n\n{}".format(
+                self._format_reconcile(result),
+            ),
+        )
+        return False
+
     def _build_tabs(self):
-        nb = ttk.Notebook(self.root)
-        nb.pack(fill="both", expand=True, padx=8, pady=8)
+        self._build_protection_strip()
+        notebook = ttk.Notebook(self.root)
+        notebook.pack(fill="both", expand=True, padx=8, pady=8)
 
-        self.tab_time = ttk.Frame(nb)
-        self.tab_games = ttk.Frame(nb)
-        self.tab_web = ttk.Frame(nb)
-        self.tab_log = ttk.Frame(nb)
-        self.tab_sys = ttk.Frame(nb)
-
-        nb.add(self.tab_time, text="⏱ Time")
-        nb.add(self.tab_games, text="\U0001f3ae Block Games")
-        nb.add(self.tab_web, text="\U0001f310 Block Web Games")
-        nb.add(self.tab_log, text="\U0001f4cb Log")
-        nb.add(self.tab_sys, text="⚙ System")
+        self.tab_time = ttk.Frame(notebook)
+        self.tab_games = ttk.Frame(notebook)
+        self.tab_web = ttk.Frame(notebook)
+        self.tab_log = ttk.Frame(notebook)
+        self.tab_sys = ttk.Frame(notebook)
+        notebook.add(self.tab_time, text="Time")
+        notebook.add(self.tab_games, text="Block Games")
+        notebook.add(self.tab_web, text="Block Web Games")
+        notebook.add(self.tab_log, text="Log")
+        notebook.add(self.tab_sys, text="System")
 
         self._build_time_tab()
         self._build_games_tab()
         self._build_web_tab()
         self._build_log_tab()
         self._build_sys_tab()
+        tk.Label(self.root, textvariable=self.status_var, anchor="w", padx=10, pady=4).pack(fill="x")
 
-        status = tk.Label(self.root, textvariable=self.status_var, anchor="w", padx=10, pady=4)
-        status.pack(fill="x")
+    def _build_protection_strip(self):
+        frame = tk.LabelFrame(self.root, text=" Protection ", padx=12, pady=8)
+        frame.pack(fill="x", padx=8, pady=(8, 0))
+        self.block_state = tk.StringVar()
+        self.block_detail = tk.StringVar(value="Configured apps, web domains, and KDQN firewall rules")
+        tk.Label(frame, textvariable=self.block_state, font=("Segoe UI", 12, "bold"), anchor="w").pack(side="left")
+        tk.Label(frame, textvariable=self.block_detail, anchor="w").pack(side="left", padx=14)
+        self.blocking_var = tk.BooleanVar(value=True)
+        self.blocking_toggle = tk.Checkbutton(
+            frame, text="Blocking enabled", variable=self.blocking_var,
+            command=self._toggle_blocking,
+        )
+        self.blocking_toggle.pack(side="right")
+        self._sync_blocking_state()
+
+    def _sync_blocking_state(self):
+        variable = getattr(self, "blocking_var", None)
+        toggle = getattr(self, "blocking_toggle", None)
+        if variable is None or toggle is None:
+            return
+        enabled = bool(self.cfg.get("blocking_enabled", True)) if self.cfg_ok else True
+        try:
+            variable.set(enabled)
+            if not self.cfg_ok:
+                self.block_state.set("SAFE MODE - BLOCKING ENFORCED")
+                self.block_detail.set("Configuration is invalid; trusted built-in lists are active")
+                toggle.config(state="disabled")
+            else:
+                self.block_state.set("Blocking: ENABLED" if enabled else "Blocking: DISABLED")
+                self.block_detail.set("Configured apps, web domains, and KDQN firewall rules")
+                toggle.config(state="normal")
+        except tk.TclError:
+            self.__dict__.pop("blocking_var", None)
+            self.__dict__.pop("blocking_toggle", None)
+
+    def _toggle_blocking(self):
+        requested = bool(self.blocking_var.get())
+        current = bool(self.cfg.get("blocking_enabled", True))
+        self.blocking_var.set(current)
+        if not self.cfg_ok:
+            self.status_var.set("Safe mode keeps blocking enabled")
+            return
+        self._ask_password(self._do_toggle_blocking, requested)
+
+    def _do_toggle_blocking(self, enabled):
+        if not self._save(blocking_enabled=bool(enabled)):
+            return
+        self._sync_blocking_state()
+        self._reconcile_and_report("enabled" if enabled else "disabled")
+
+    def _sync_countdown_checkbox(self):
+        variable = getattr(self, "countdown_var", None)
+        toggle = getattr(self, "countdown_toggle", None)
+        if variable is None or toggle is None:
+            return
+        enabled = bool(self.cfg.get("show_countdown", True)) if self.cfg_ok else True
+        try:
+            variable.set(enabled)
+            toggle.config(state="normal" if self.cfg_ok else "disabled")
+        except tk.TclError:
+            self.__dict__.pop("countdown_var", None)
+            self.__dict__.pop("countdown_toggle", None)
+
+    def _toggle_countdown(self):
+        requested = bool(self.countdown_var.get())
+        current = bool(self.cfg.get("show_countdown", True))
+        self.countdown_var.set(current)
+        if not self.cfg_ok:
+            self.status_var.set("Safe mode keeps countdown visible")
+            return
+        self._ask_password(self._do_toggle_countdown, requested)
+
+    def _do_toggle_countdown(self, enabled):
+        if self._save(show_countdown=bool(enabled)):
+            self._sync_countdown_checkbox()
 
     def _build_time_tab(self):
-        t = self.tab_time
         pad = 20
-        info = tk.Frame(t, padx=pad, pady=pad)
+        info = tk.Frame(self.tab_time, padx=pad, pady=pad)
         info.pack(anchor="w")
         self.time_state = tk.StringVar()
         tk.Label(info, textvariable=self.time_state, font=("Segoe UI", 12)).pack(anchor="w")
 
-        setf = tk.LabelFrame(t, text=" Set screen time ", padx=pad, pady=pad)
-        setf.pack(fill="x", padx=pad, pady=4)
-        row = tk.Frame(setf)
+        set_frame = tk.LabelFrame(self.tab_time, text=" Set screen time ", padx=pad, pady=pad)
+        set_frame.pack(fill="x", padx=pad, pady=4)
+        row = tk.Frame(set_frame)
         row.pack(anchor="w")
         tk.Label(row, text="Minutes for child:").pack(side="left")
         self.minutes_var = tk.StringVar(value="60")
-        tk.Entry(row, textvariable=self.minutes_var, width=8, font=("Consolas", 11)).pack(
-            side="left", padx=6
-        )
+        tk.Entry(row, textvariable=self.minutes_var, width=8, font=("Consolas", 11)).pack(side="left", padx=6)
         self.start_btn = tk.Button(row, text="Start", command=self._start_session, width=14)
         self.start_btn.pack(side="left", padx=4)
         self.reset_btn = tk.Button(row, text="Reset", command=self._reset_session, width=10)
         self.reset_btn.pack(side="left", padx=4)
 
-        pf = tk.LabelFrame(t, text=" Pause ", padx=pad, pady=pad)
-        pf.pack(fill="x", padx=pad, pady=4)
-        prow = tk.Frame(pf)
-        prow.pack(anchor="w")
-        self.pause_btn = tk.Button(prow, text="Pause running timer", command=self._pause, width=22)
+        pause_frame = tk.LabelFrame(self.tab_time, text=" Timer controls ", padx=pad, pady=pad)
+        pause_frame.pack(fill="x", padx=pad, pady=4)
+        self.pause_btn = tk.Button(pause_frame, text="Pause running timer", command=self._pause, width=22)
         self.pause_btn.pack(side="left")
-        self.resume_btn = tk.Button(prow, text="Resume timer", command=self._resume, width=18)
+        self.resume_btn = tk.Button(pause_frame, text="Resume timer", command=self._resume, width=18)
         self.resume_btn.pack(side="left", padx=6)
+
+        display_frame = tk.LabelFrame(self.tab_time, text=" Countdown overlay ", padx=pad, pady=pad)
+        display_frame.pack(fill="x", padx=pad, pady=4)
+        self.countdown_var = tk.BooleanVar(value=True)
+        self.countdown_toggle = tk.Checkbutton(
+            display_frame, text="Show countdown overlay", variable=self.countdown_var,
+            command=self._toggle_countdown,
+        )
+        self.countdown_toggle.pack(anchor="w")
+        self._sync_countdown_checkbox()
 
         self._update_time_state()
         self._start_time_timer()
@@ -345,44 +423,23 @@ class AdminApp:
         paused = cfg.get("paused", True)
         deadline = cfg.get("deadline_epoch", 0) or 0
         frozen = cfg.get("remaining_seconds", 0) or 0
-        session_active = self._is_session_active()
-
         if paused and frozen > 0:
-            m, s = divmod(frozen, 60)
-            self.time_state.set("Paused: {:02d}:{:02d} remaining".format(m, s))
-        elif deadline > 0:
+            minutes, seconds = divmod(int(frozen), 60)
+            self.time_state.set("Paused: {:02d}:{:02d} remaining".format(minutes, seconds))
+        elif not paused and deadline > 0:
             remaining = max(0, int(deadline - time.time()))
-            m, s = divmod(remaining, 60)
-            state = "Session: {:02d}:{:02d} remaining (paused)" if paused else "Session: {:02d}:{:02d} remaining"
-            self.time_state.set(state.format(m, s))
+            minutes, seconds = divmod(remaining, 60)
+            self.time_state.set("Session: {:02d}:{:02d} remaining".format(minutes, seconds))
         else:
-            self.time_state.set("No time set. Child cannot use the computer during restricted hours.")
+            self.time_state.set("No active timer. Blocking remains controlled separately above.")
 
-        # Update button states
         if not hasattr(self, "start_btn"):
-            return  # tabs not built yet
-        if session_active:
-            self.start_btn.config(state="disabled")
-            self.reset_btn.config(state="normal")
-            self.pause_btn.config(state="disabled" if paused else "normal")
-            self.resume_btn.config(state="normal" if paused else "disabled")
-        else:
-            self.start_btn.config(state="normal")
-            self.reset_btn.config(state="disabled")
-            self.pause_btn.config(state="disabled")
-            self.resume_btn.config(state="disabled")
-
-        # Lock game + web tabs while session is active
-        if hasattr(self, "add_game_btn"):
-            st = "disabled" if session_active else "normal"
-            self.add_game_btn.config(state=st)
-            self.remove_game_btn.config(state=st)
-            self.game_new.config(state=st)
-            self.discord_cb.config(state=st)
-            self.add_web_btn.config(state=st)
-            self.remove_web_btn.config(state=st)
-            self.web_new.config(state=st)
-            self.apply_hosts_btn.config(state=st)
+            return
+        active = (not paused and deadline > time.time()) or (paused and frozen > 0)
+        self.start_btn.config(state="disabled" if active else "normal")
+        self.reset_btn.config(state="normal" if active else "disabled")
+        self.pause_btn.config(state="normal" if not paused and deadline > time.time() else "disabled")
+        self.resume_btn.config(state="normal" if paused and frozen > 0 else "disabled")
 
     def _start_session(self):
         try:
@@ -396,94 +453,110 @@ class AdminApp:
         self._ask_password(self._do_start, minutes)
 
     def _do_start(self, minutes):
-        self._kill_guard()
         now = int(time.time())
-        self._save(
-            remaining_seconds=minutes * 60,
-            deadline_epoch=now + minutes * 60,
-            session_started_epoch=now,
-            paused=False,
-        )
+        if not self._save(
+                timer_update=True,
+                remaining_seconds=minutes * 60,
+                deadline_epoch=now + minutes * 60,
+                session_started_epoch=now,
+                paused=False,
+                expiry_lock_state="none",
+        ):
+            return
         self._update_time_state()
-        self._spawn_guard()
-        messagebox.showinfo("Session started", "Child can use the computer for {} minutes. The machine will lock when time is up.".format(minutes))
+        ok, message = self._run_guard_now()
+        if not ok:
+            messagebox.showwarning("Guard task", "Timer saved, but the guard task was not started:\n{}".format(message))
+        else:
+            messagebox.showinfo("Session started", "The timer is running for {} minutes. The workstation will lock at expiry.".format(minutes))
 
     def _reset_session(self):
         self._ask_password(self._do_reset)
 
     def _do_reset(self):
-        self._kill_guard()
-        self._save(remaining_seconds=0, deadline_epoch=0, session_started_epoch=0, paused=True)
-        # Unblock hosts directly — guard may have been killed (SIGKILL equivalent)
-        # and never ran cleanup_and_exit, leaving the hosts block zone in place.
-        try:
-            import lib.hosts as _hosts
-            _hosts.apply([], write=True)
-        except Exception:
-            pass
+        if not self._save(
+                timer_update=True,
+                remaining_seconds=0,
+                deadline_epoch=0,
+                session_started_epoch=0,
+                paused=True,
+                expiry_lock_state="none",
+        ):
+            return
         self._update_time_state()
-        messagebox.showinfo("Reset", "Session cleared.")
+        messagebox.showinfo("Reset", "Timer cleared. Blocking state was not changed.")
 
     def _pause(self):
         self._ask_password(self._do_pause)
 
     def _do_pause(self):
         remaining = max(0, int((self.cfg.get("deadline_epoch", 0) or 0) - time.time()))
-        self._save(paused=True, remaining_seconds=remaining, deadline_epoch=0)
-        # Paused = admin uses the machine: unblock web immediately so the
-        # parent can browse. Don't rely on guard's blocking_worker, which
-        # only re-reads config every 2s and may lag.
-        try:
-            import lib.hosts as _hosts
-            _hosts.apply([], write=True)
-        except Exception:
-            pass
+        if not self._save(
+                timer_update=True,
+                paused=True,
+                remaining_seconds=remaining,
+                deadline_epoch=0,
+                expiry_lock_state="none",
+        ):
+            return
         self._update_time_state()
-        messagebox.showinfo("Paused", "Timer is paused.")
+        messagebox.showinfo("Paused", "Timer paused. Blocking state was not changed.")
 
     def _resume(self):
         self._ask_password(self._do_resume)
 
     def _do_resume(self):
         frozen = self.cfg.get("remaining_seconds", 0) or 0
-        if frozen > 0:
-            self._save(paused=False, deadline_epoch=int(time.time()) + frozen)
+        if frozen <= 0:
+            messagebox.showwarning("No session", "Set screen time before resuming.")
+            return
+        if self._save(
+                timer_update=True,
+                paused=False,
+                deadline_epoch=int(time.time()) + int(frozen),
+                expiry_lock_state="none",
+        ):
             self._update_time_state()
             messagebox.showinfo("Resumed", "Timer is running.")
-        else:
-            messagebox.showwarning("No session", "Set screen time before resuming.")
 
     def _build_games_tab(self):
-        t = self.tab_games
         pad = 20
-
-        left = tk.LabelFrame(t, text=" Blocked game apps ", padx=10, pady=10)
+        left = tk.LabelFrame(self.tab_games, text=" Blocked game apps ", padx=10, pady=10)
         left.pack(side="left", fill="both", expand=True, padx=pad, pady=pad)
         self.game_list = tk.Listbox(left, height=14, width=30)
         self.game_list.pack(fill="both", expand=True)
-        self._reload_game_list()
+        exe_frame = tk.LabelFrame(left, text=" Blocked executable paths ", padx=6, pady=6)
+        exe_frame.pack(fill="x", pady=(8, 0))
+        self.exe_list = tk.Listbox(exe_frame, height=5, width=54)
+        self.exe_list.pack(fill="x")
 
-        right_frame = tk.Frame(t)
+        right_frame = tk.Frame(self.tab_games)
         right_frame.pack(side="left", fill="y", padx=(0, pad), pady=pad)
-
         right = tk.LabelFrame(right_frame, text=" Actions ", padx=10, pady=10)
         right.pack(fill="y")
-        tk.Label(right, text="Add game app (process name):").pack(anchor="w")
-        self.game_new = tk.Entry(right, width=24, font=("Consolas", 10))
-        self.game_new.pack(fill="x", pady=(2, 6))
+        tk.Label(right, text="Add game app (process name or .exe):").pack(anchor="w")
+        entry_row = tk.Frame(right)
+        entry_row.pack(fill="x", pady=(2, 6))
+        self.game_new = tk.Entry(entry_row, width=24, font=("Consolas", 10))
+        self.game_new.pack(side="left", fill="x", expand=True)
+        self.browse_game_btn = tk.Button(entry_row, text="Browse...", command=self._browse_game, width=10)
+        self.browse_game_btn.pack(side="left", padx=(6, 0))
         self.add_game_btn = tk.Button(right, text="Add", command=self._add_game, width=18)
         self.add_game_btn.pack(pady=2)
         self.remove_game_btn = tk.Button(right, text="Remove selected", command=self._remove_game, width=18)
         self.remove_game_btn.pack(pady=2)
+        self.remove_exe_btn = tk.Button(
+            right, text="Remove executable", command=self._remove_executable, width=18,
+        )
+        self.remove_exe_btn.pack(pady=2)
 
-        # Discord toggle
+        self._reload_game_list()
+
         discord_frame = tk.LabelFrame(right_frame, text=" Discord (app + web) ", padx=10, pady=10)
         discord_frame.pack(fill="x", pady=(8, 0))
         self.discord_var = tk.BooleanVar()
         self.discord_cb = tk.Checkbutton(
-            discord_frame,
-            text="Allow child to use Discord",
-            variable=self.discord_var,
+            discord_frame, text="Allow child to use Discord", variable=self.discord_var,
             command=self._toggle_discord,
         )
         self.discord_cb.pack(anchor="w")
@@ -491,74 +564,138 @@ class AdminApp:
 
     def _reload_game_list(self):
         self.game_list.delete(0, tk.END)
-        for name in sorted(self.cfg.get("blocklist", [])):
+        for name in sorted(self.cfg.get("blocklist", []), key=str.casefold):
             self.game_list.insert(tk.END, name)
+        if hasattr(self, "exe_list"):
+            self.exe_list.delete(0, tk.END)
+            for path in sorted(self.cfg.get("blocked_exe_paths", []), key=str.casefold):
+                self.exe_list.insert(tk.END, path)
+
+    def _browse_game(self):
+        selected = filedialog.askopenfilename(
+            parent=self.root,
+            title="Select a game executable",
+            filetypes=[("Executable files", "*.exe"), ("All files", "*.*")],
+        )
+        if not selected:
+            return
+        self.game_new.delete(0, tk.END)
+        self.game_new.insert(0, selected)
+
+    @staticmethod
+    def _looks_like_executable_path(value):
+        return os.path.isabs(value) or "\\" in value or "/" in value
+
+    @staticmethod
+    def _normalize_executable_path(value):
+        return os.path.normcase(os.path.abspath(os.path.normpath(value)))
 
     def _add_game(self):
         self._ask_password(self._do_add_game)
 
     def _do_add_game(self):
-        name = self.game_new.get().strip().lower().replace(".exe", "")
-        if not name:
-            messagebox.showerror("Error", "Enter a process name, e.g.: robloxplayer")
+        raw = self.game_new.get().strip()
+        if not raw:
+            messagebox.showerror("Error", "Enter a process name or select an .exe file.")
             return
-        cur = list(self.cfg.get("blocklist", []))
-        if name in cur:
+        current = list(self.cfg.get("blocklist", []))
+        if self._looks_like_executable_path(raw):
+            if not raw.lower().endswith(".exe"):
+                messagebox.showerror("Error", "Select a valid .exe file.")
+                return
+            if not os.path.isabs(raw):
+                messagebox.showerror("Error", "Select an absolute path to an .exe file.")
+                return
+            path = self._normalize_executable_path(raw)
+            if not os.path.isfile(path):
+                messagebox.showerror("Error", "The selected .exe file does not exist.")
+                return
+            name = os.path.splitext(os.path.basename(path))[0].strip().casefold()
+            paths = list(self.cfg.get("blocked_exe_paths", []))
+            path_keys = {self._normalize_executable_path(item).casefold() for item in paths}
+            if path.casefold() not in path_keys:
+                paths.append(path)
+            if name and name not in current:
+                current.append(name)
+            if self._save(blocklist=current, blocked_exe_paths=paths):
+                self.game_new.delete(0, tk.END)
+                self._reload_game_list()
+                self._reconcile_and_report("updated")
+            return
+
+        name = raw.casefold()
+        if name.endswith(".exe"):
+            name = name[:-4]
+        if not name:
+            messagebox.showerror("Error", "Enter a process name, e.g. robloxplayer")
+            return
+        if name in current:
             messagebox.showinfo("Already exists", "This app is already in the block list.")
             return
-        cur.append(name)
-        self._save(blocklist=cur)
-        self._reload_game_list()
-        self.status_var.set("Added {}".format(name))
+        current.append(name)
+        if self._save(blocklist=current):
+            self.game_new.delete(0, tk.END)
+            self._reload_game_list()
+            self._reconcile_and_report("updated")
 
     def _remove_game(self):
         self._ask_password(self._do_remove_game)
 
     def _do_remove_game(self):
-        sel = self.game_list.curselection()
-        if not sel:
+        selected = self.game_list.curselection()
+        if not selected:
             messagebox.showwarning("Nothing selected", "Select an app from the list.")
             return
-        name = self.game_list.get(sel[0])
-        cur = [x for x in self.cfg.get("blocklist", []) if x != name]
-        self._save(blocklist=cur)
-        self._reload_game_list()
+        name = self.game_list.get(selected[0])
+        current = [item for item in self.cfg.get("blocklist", []) if item != name]
+        if self._save(blocklist=current):
+            self._reload_game_list()
+            self._reconcile_and_report("updated")
+
+    def _remove_executable(self):
+        selected = self.exe_list.curselection()
+        if not selected:
+            messagebox.showwarning("Nothing selected", "Select an executable path from the list.")
+            return
+        selected_path = self.exe_list.get(selected[0])
+        selected_key = self._normalize_executable_path(selected_path).casefold()
+        current = [
+            item for item in self.cfg.get("blocked_exe_paths", [])
+            if self._normalize_executable_path(item).casefold() != selected_key
+        ]
+        if self._save(blocked_exe_paths=current):
+            self._reload_game_list()
+            self._reconcile_and_report("updated")
 
     def _sync_discord_checkbox(self):
-        """Sync Discord checkbox state from config."""
-        if not hasattr(self, "discord_var"):
+        variable = getattr(self, "discord_var", None)
+        if variable is None:
             return
-        discord_blocked = self.cfg.get("discord_blocked", True)
-        # checked = allow = NOT blocked
-        self.discord_var.set(not discord_blocked)
+        try:
+            variable.set(not self.cfg.get("discord_blocked", True))
+        except tk.TclError:
+            self.__dict__.pop("discord_var", None)
 
     def _toggle_discord(self):
-        self._ask_password(self._do_toggle_discord)
+        requested_blocked = not bool(self.discord_var.get())
+        self._sync_discord_checkbox()
+        self._ask_password(self._do_toggle_discord, requested_blocked)
 
-    def _do_toggle_discord(self):
-        """Toggle Discord blocking: checked = allow = not blocked."""
-        if not hasattr(self, "discord_var"):
-            return
-        checked = self.discord_var.get()
-        discord_blocked = not checked
-        self._save(discord_blocked=discord_blocked)
-        self._apply_hosts()
-        if discord_blocked:
-            self.status_var.set("Discord: blocked (app + web)")
-        else:
-            self.status_var.set("Discord: allowed for child")
+    def _do_toggle_discord(self, discord_blocked):
+        if self._save(discord_blocked=bool(discord_blocked)):
+            self._sync_discord_checkbox()
+            self._reconcile_and_report("updated")
 
     def _build_web_tab(self):
-        t = self.tab_web
         pad = 20
-        left = tk.LabelFrame(t, text=" Blocked web games (hosts) ", padx=10, pady=10)
+        left = tk.LabelFrame(self.tab_web, text=" Blocked web games (hosts) ", padx=10, pady=10)
         left.pack(side="left", fill="both", expand=True, padx=pad, pady=pad)
         self.web_list = tk.Listbox(left, height=14, width=34)
         self.web_list.pack(fill="both", expand=True)
-        for d in sorted(self.cfg.get("web_blocklist", [])):
-            self.web_list.insert(tk.END, d)
+        for domain in sorted(self.cfg.get("web_blocklist", [])):
+            self.web_list.insert(tk.END, domain)
 
-        right = tk.LabelFrame(t, text=" Actions ", padx=10, pady=10)
+        right = tk.LabelFrame(self.tab_web, text=" Actions ", padx=10, pady=10)
         right.pack(side="left", fill="y", padx=(0, pad), pady=pad)
         tk.Label(right, text="Add web game (domain):").pack(anchor="w")
         self.web_new = tk.Entry(right, width=24, font=("Consolas", 10))
@@ -567,131 +704,146 @@ class AdminApp:
         self.add_web_btn.pack(pady=2)
         self.remove_web_btn = tk.Button(right, text="Remove selected", command=self._remove_web, width=18)
         self.remove_web_btn.pack(pady=2)
-        self.apply_hosts_btn = tk.Button(right, text="Apply hosts now", command=self._apply_hosts, width=18)
+        self.apply_hosts_btn = tk.Button(right, text="Reconcile blocking now", command=self._apply_hosts, width=22)
         self.apply_hosts_btn.pack(pady=6)
 
     def _add_web(self):
         self._ask_password(self._do_add_web)
 
     def _do_add_web(self):
-        d = self.web_new.get().strip().lower()
-        if not d or " " in d or "/" in d or d.startswith("#"):
-            messagebox.showerror("Error", "Enter a valid domain, e.g.: roblox.com")
+        domain = self.web_new.get().strip().lower()
+        if not domain or " " in domain or "/" in domain or domain.startswith("#"):
+            messagebox.showerror("Error", "Enter a valid domain, e.g. roblox.com")
             return
-        cur = list(self.cfg.get("web_blocklist", []))
-        if d in cur:
+        current = list(self.cfg.get("web_blocklist", []))
+        if domain in current:
             messagebox.showinfo("Already exists", "This domain is already blocked.")
             return
-        cur.append(d)
-        self._save(web_blocklist=cur)
-        self.web_list.insert(tk.END, d)
-        self._apply_hosts()
-        self.status_var.set("Blocked web {}".format(d))
+        current.append(domain)
+        if self._save(web_blocklist=current):
+            self.web_list.insert(tk.END, domain)
+            self._reconcile_and_report("updated")
 
     def _remove_web(self):
         self._ask_password(self._do_remove_web)
 
     def _do_remove_web(self):
-        sel = self.web_list.curselection()
-        if not sel:
+        selected = self.web_list.curselection()
+        if not selected:
             messagebox.showwarning("Nothing selected", "Select a domain from the list.")
             return
-        d = self.web_list.get(sel[0])
-        cur = [x for x in self.cfg.get("web_blocklist", []) if x != d]
-        self._save(web_blocklist=cur)
-        self.web_list.delete(sel[0])
-        self._apply_hosts()
-
-    def _is_session_active(self):
-        paused = self.cfg.get("paused", True)
-        deadline = self.cfg.get("deadline_epoch", 0) or 0
-        frozen = self.cfg.get("remaining_seconds", 0) or 0
-        return (not paused and deadline > time.time()) or (paused and frozen > 0)
+        domain = self.web_list.get(selected[0])
+        current = [item for item in self.cfg.get("web_blocklist", []) if item != domain]
+        if self._save(web_blocklist=current):
+            self.web_list.delete(selected[0])
+            self._reconcile_and_report("updated")
 
     def _apply_hosts(self):
-        import lib.hosts as hosts
-        _, effective_web = blocklists.get_effective_blocklists(self.cfg)
-        if self._is_session_active():
-            ok = hosts.apply(effective_web, write=True)
-            self.status_var.set("Hosts updated (ok={})".format(ok))
-        else:
-            self.status_var.set("Only applies during a session — will block when session starts")
+        self._reconcile_and_report("reconciled")
 
     def _build_log_tab(self):
-        t = self.tab_log
         pad = 20
-        txt = tk.Text(t, wrap="word", font=("Consolas", 9), height=22)
-        txt.pack(fill="both", expand=True, padx=pad, pady=pad)
-        txt.insert("1.0", read_log_tail())
-        txt.config(state="disabled")
-        tk.Button(t, text="Refresh log", command=lambda: self._reload_log(txt)).pack(pady=(0, pad))
+        text = tk.Text(self.tab_log, wrap="word", font=("Consolas", 9), height=22)
+        text.pack(fill="both", expand=True, padx=pad, pady=pad)
+        text.insert("1.0", read_log_tail())
+        text.config(state="disabled")
+        tk.Button(self.tab_log, text="Refresh log", command=lambda: self._reload_log(text)).pack(pady=(0, pad))
 
-    def _reload_log(self, txt):
-        txt.config(state="normal")
-        txt.delete("1.0", tk.END)
-        txt.insert("1.0", read_log_tail())
-        txt.config(state="disabled")
+    def _reload_log(self, text):
+        text.config(state="normal")
+        text.delete("1.0", tk.END)
+        text.insert("1.0", read_log_tail())
+        text.config(state="disabled")
 
     def _build_sys_tab(self):
-        t = self.tab_sys
         pad = 20
-        f = tk.LabelFrame(t, text=" System ", padx=pad, pady=pad)
-        f.pack(fill="both", expand=True, padx=pad, pady=pad)
-        guard_running = os.path.exists(common.GUARD_PID_FILE)
-        info = "Data directory: {}\n".format(common.BASE_DIR)
-        info += "Config valid: {}\n".format("yes" if self.cfg_ok else "NO (safe mode)")
-        info += "Guard: {}\n".format("running" if guard_running else "not running")
-        info += "Model: on-demand (no Task Scheduler, no watchdog)"
-        tk.Label(f, text=info, justify="left", font=("Consolas", 10)).pack(anchor="w")
+        frame = tk.LabelFrame(self.tab_sys, text=" Protection diagnostics ", padx=pad, pady=pad)
+        frame.pack(fill="both", expand=True, padx=pad, pady=pad)
+        self.system_info = tk.StringVar()
+        tk.Label(frame, textvariable=self.system_info, justify="left", anchor="w", font=("Consolas", 10)).pack(anchor="w")
+        buttons = tk.Frame(frame)
+        buttons.pack(anchor="w", pady=12)
+        tk.Button(buttons, text="Refresh status", command=self._update_system_state, width=18).pack(side="left", padx=4)
+        tk.Button(buttons, text="Run guard task now", command=self._run_guard_now, width=20).pack(side="left", padx=4)
+        tk.Button(buttons, text="Diagnostics...", command=self._diagnostics, width=18).pack(side="left", padx=4)
+        tk.Button(buttons, text="Change password", command=self._change_password, width=18).pack(side="left", padx=4)
+        tk.Button(buttons, text="Uninstall", command=self._uninstall, width=18).pack(side="left", padx=4)
+        self._update_system_state()
 
-        btns = tk.Frame(f)
-        btns.pack(anchor="w", pady=10)
-        tk.Button(btns, text="Change password", command=self._change_password, width=18).pack(side="left", padx=4)
-        tk.Button(btns, text="Diagnostics", command=self._diagnostics, width=18).pack(side="left", padx=4)
-        tk.Button(btns, text="Start in debug", command=self._start_debug, width=18).pack(side="left", padx=4)
-        tk.Button(btns, text="Uninstall", command=self._uninstall, width=18).pack(side="left", padx=4)
+    def _update_system_state(self):
+        if not hasattr(self, "system_info"):
+            return
+        enabled = "ENABLED" if self.cfg.get("blocking_enabled", True) else "DISABLED"
+        config_state = "VALID" if self.cfg_ok else "INVALID - SAFE MODE"
+        task_state = "UNKNOWN"
+        contract = "UNAVAILABLE"
+        try:
+            task_ok, _xml, task_message = tasks.query_xml()
+            task_state = "PRESENT" if task_ok else "MISSING"
+            if task_ok:
+                packaged = common.is_frozen()
+                action = tasks.resolve_guard_action(packaged=packaged)
+                contract_ok, contract_message = tasks.verify_registered(
+                    packaged=packaged, action=action,
+                )
+                contract = "VERIFIED" if contract_ok else "MISMATCH: {}".format(contract_message)
+        except Exception as exc:
+            task_state = "ERROR: {}".format(exc)
+        guard_state = "PID file present" if os.path.exists(common.GUARD_PID_FILE) else "PID file absent"
+        expiry = self.cfg.get("expiry_lock_state", "none")
+        reconciliation = "NOT CONFIRMED"
+        if self._last_reconcile is not None:
+            reconciliation = "APPLIED" if self._last_reconcile.get("ok") else "PARTIAL"
+        self.system_info.set(
+            "Configuration       {}\n"
+            "Blocking desired     {}\n"
+            "Expiry lock          {}\n"
+            "Enforcement          {}\n\n"
+            "Task                 {}\n"
+            "Task contract        {}\n"
+            "Guard diagnostics    {}\n"
+            "Data directory       {}".format(
+                config_state, enabled, expiry.upper(), reconciliation,
+                task_state, contract, guard_state, common.BASE_DIR,
+            )
+        )
 
     def _diagnostics(self):
-        """Run verify.run_all() and show results in a dialog so the admin can
-        self-diagnose when reporting problems (no need to read install.log).
-        Password-gated because verify output reveals paths/config state."""
         self._ask_password(self._do_diagnostics)
 
     def _do_diagnostics(self):
         try:
             import lib.verify as verify
-            results = verify.run_all()
+            results = verify.run_all(packaged=common.is_frozen())
             lines = ["=== KDQN TimeShield Diagnostics ===", ""]
-            order = ["preflight", "config", "hosts", "tasks", "acl", "firewall", "shortcut", "taskmgr", "guard_pid", "packaged"]
-            for key in order:
+            for key in ("preflight", "config", "hosts", "tasks", "acl", "firewall", "shortcut", "taskmgr", "guard_pid", "packaged"):
                 if key not in results:
                     continue
-                val = results[key]
+                value = results[key]
                 if key == "tasks":
-                    for name, ok, msg in val:
-                        lines.append("[{}] Task {}: {}".format("OK" if ok else "WARN", name, msg))
+                    if isinstance(value, dict):
+                        for name, detail in value.items():
+                            lines.append("[{}] Task {}: {}".format("OK" if detail[0] else "WARN", name, detail[1]))
+                    else:
+                        for item in value:
+                            if len(item) == 3:
+                                name, ok, message = item
+                                lines.append("[{}] Task {}: {}".format("OK" if ok else "WARN", name, message))
                 else:
-                    ok, msg = val
-                    lines.append("[{}] {}: {}".format("OK" if ok else "WARN", key, msg))
+                    ok, message = value
+                    lines.append("[{}] {}: {}".format("OK" if ok else "WARN", key, message))
             text = "\n".join(lines)
-        except Exception as e:
-            text = "Diagnostics error: {}".format(e)
+        except Exception as exc:
+            text = "Diagnostics error: {}".format(exc)
         top = tk.Toplevel(self.root)
         top.title("Diagnostics")
         top.transient(self.root)
-        top.geometry("700x500")
-        txt = tk.Text(top, wrap="word", font=("Consolas", 10))
-        txt.pack(fill="both", expand=True, padx=10, pady=10)
-        txt.insert("1.0", text)
-        txt.config(state="disabled")
+        top.geometry("760x520")
+        output = tk.Text(top, wrap="word", font=("Consolas", 10))
+        output.pack(fill="both", expand=True, padx=10, pady=10)
+        output.insert("1.0", text)
+        output.config(state="disabled")
         tk.Button(top, text="Close", command=top.destroy).pack(pady=8)
-
-    def _start_debug(self):
-        """Start a guard session in debug mode (visible console). Useful when
-        diagnosing why guard does not start or lock on a new machine."""
-        if not messagebox.askyesno("Start in debug", "Start guard with a visible console window?\n\nUse this only when diagnosing. The console will show live logs and will keep running after guard exits so you can read tracebacks."):
-            return
-        self._spawn_guard(debug=True)
 
     def _change_password(self):
         self._ask_password(self._show_change_password_dialog)
@@ -703,45 +855,76 @@ class AdminApp:
         top.transient(self.root)
         top.grab_set()
         tk.Label(top, text="New password:").pack(padx=12, pady=6)
-        e = tk.Entry(top, show="*")
-        e.pack(padx=12, pady=4)
-        e.focus_set()
-        err_var = tk.StringVar()
-        tk.Label(top, textvariable=err_var, fg="#c0392b").pack()
-        def do():
-            p = e.get()
-            if not p.strip():
-                err_var.set("Password cannot be empty!")
+        entry = tk.Entry(top, show="*")
+        entry.pack(padx=12, pady=4)
+        entry.focus_set()
+        error = tk.StringVar(value="")
+        tk.Label(top, textvariable=error, fg="#c0392b").pack()
+
+        def save_password():
+            password = entry.get()
+            if not password.strip():
+                error.set("Password cannot be empty.")
                 return
-            path = common.PASSWORD_PATH
-            import os as _os
-            _os.makedirs(_os.path.dirname(path), exist_ok=True)
             try:
                 config.open_write()
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(crypto.hash_password(p))
+                with open(common.PASSWORD_PATH, "w", encoding="utf-8") as stream:
+                    stream.write(crypto.hash_password(password))
+            except Exception as exc:
+                error.set("Could not save password: {}".format(exc))
+                return
             finally:
-                config.close_write()
-            self.status_var.set("Password changed")
+                try:
+                    config.close_write()
+                except Exception:
+                    pass
             top.destroy()
-        e.bind("<Return>", lambda ev: do())
-        tk.Button(top, text="Save", command=do).pack(pady=8)
+            self.status_var.set("Password changed")
+
+        entry.bind("<Return>", lambda _event: save_password())
+        tk.Button(top, text="Save", command=save_password).pack(pady=8)
 
     def _uninstall(self):
-        self._ask_password(self._do_uninstall)
+        self._ask_password(self._do_uninstall, pass_password=True)
 
-    def _do_uninstall(self):
-        if messagebox.askyesno("Confirm", "Uninstall KDQN TimeShield? Data folder, firewall rules, and hosts will be cleaned up."):
-            self._kill_guard()
-            uninstall_target = common.get_frozen_uninstaller_path() if common.is_frozen() else common.get_script("uninstall.py")
-            uninstall_cmd = [uninstall_target, "--keep-app"] if common.is_frozen() else [sys.executable, uninstall_target]
-            rc = common.run_cmd(uninstall_cmd)[0]
-            messagebox.showinfo("Done", "Uninstall complete (exit code {}).".format(rc))
+    def _do_uninstall(self, password):
+        if not messagebox.askyesno(
+                "Confirm",
+                "Uninstall KDQN TimeShield? The current scheduler task will be stopped before cleanup."):
+            return
+        target = common.get_frozen_uninstaller_path() if common.is_frozen() else common.get_script("uninstall.py")
+        command = ([target, "--keep-app"] if common.is_frozen()
+                   else [sys.executable, target]) + ["--password-stdin"]
+        try:
+            completed = subprocess.run(
+                command,
+                input=password + "\n",
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120,
+                creationflags=(subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0),
+            )
+            rc = completed.returncode
+            output = completed.stdout or ""
+            error = completed.stderr or ""
+        except subprocess.TimeoutExpired:
+            rc, output, error = 124, "", "uninstaller timed out"
+        except OSError as exc:
+            rc, output, error = 1, "", str(exc)
+        if rc == 0:
+            messagebox.showinfo("Done", "Uninstall complete.")
             self.root.destroy()
+        else:
+            messagebox.showerror("Uninstall failed", (error or output or "exit code {}".format(rc)).strip())
 
 
 def main():
     require_elevated()
+    overlay_ok, overlay_message = windows.launch_overlay(packaged=common.is_frozen())
+    if not overlay_ok:
+        common.log("Admin could not start timer overlay: {}".format(overlay_message), tag="ADMIN")
     root = tk.Tk()
     AdminApp(root)
     root.mainloop()

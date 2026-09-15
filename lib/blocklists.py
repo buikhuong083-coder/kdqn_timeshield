@@ -109,6 +109,7 @@ DEFAULT_WEB_BLOCKLIST = [
     "fnafworld.com",
     # --- Vietnam browser game portals ---
     "gamevui.vn",
+    "www.gamevui.vn",
     "chingame.vn",
     "game24h.vn",
     "congame.vn",

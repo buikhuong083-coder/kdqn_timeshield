@@ -20,43 +20,58 @@ pause
 exit /b 0
 
 :run
-REM === Find system Python (prefer 3.12, avoid 3.14 tkinter issues) ===
+REM === Find protected all-users Python (prefer 3.12, avoid 3.14 tkinter issues) ===
+set "ERRORLEVEL="
+set "PYTHONHOME="
+set "PYTHONPATH="
 set "KPY="
-py -3.12 -c "print()" >nul 2>nul
-if not errorlevel 1 (
-    py -3.12 "%~dp0install.py"
-    goto :after_python
-)
-py -3 -c "print()" >nul 2>nul
-if not errorlevel 1 (
-    py -3 "%~dp0install.py"
-    goto :after_python
-)
 for %%P in (
-    "%LOCALAPPDATA%\Programs\Python\Python312\python.exe"
-    "%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
-    "%LOCALAPPDATA%\Programs\Python\Python314\python.exe"
     "%PROGRAMFILES%\Python312\python.exe"
     "%PROGRAMFILES%\Python313\python.exe"
+    "%PROGRAMFILES%\Python311\python.exe"
+    "%PROGRAMFILES%\Python310\python.exe"
+    "%PROGRAMFILES%\Python39\python.exe"
+    "%PROGRAMFILES%\Python38\python.exe"
     "%PROGRAMFILES%\Python314\python.exe"
+    "%PROGRAMW6432%\Python312\python.exe"
+    "%PROGRAMW6432%\Python313\python.exe"
+    "%PROGRAMW6432%\Python311\python.exe"
+    "%PROGRAMW6432%\Python310\python.exe"
+    "%PROGRAMW6432%\Python39\python.exe"
+    "%PROGRAMW6432%\Python38\python.exe"
+    "%PROGRAMW6432%\Python314\python.exe"
+    "%PROGRAMFILES(X86)%\Python312\python.exe"
+    "%PROGRAMFILES(X86)%\Python313\python.exe"
+    "%PROGRAMFILES(X86)%\Python311\python.exe"
+    "%PROGRAMFILES(X86)%\Python310\python.exe"
+    "%PROGRAMFILES(X86)%\Python39\python.exe"
+    "%PROGRAMFILES(X86)%\Python38\python.exe"
+    "%PROGRAMFILES(X86)%\Python314\python.exe"
 ) do (
-    if exist %%P (
-        "%%P" "%~dp0install.py"
-        goto :after_python
+    if exist %%P if exist "%%~dpPpythonw.exe" (
+        "%%~P" -I -c "import encodings, tkinter" >nul 2>nul
+        if not errorlevel 1 (
+            set "KPY=%%~P"
+            goto :python_found
+        )
     )
 )
 echo.
-echo PYTHON NOT FOUND. Install Python 3.x first from python.org.
+echo PYTHON NOT FOUND. Install Python 3.x for all users under Program Files with Tkinter.
 pause
 exit /b 1
 
-:after_python
-set RC=%ERRORLEVEL%
+:python_found
+"%KPY%" "%~dp0install.py"
+if errorlevel 1 goto :python_failed
+
 echo.
-if %RC%==0 (
-    echo Complete. Press any key to close.
-) else (
-    echo ERROR (code %RC%). See details above.
-)
+echo Complete. Press any key to close.
 pause >nul
-exit /b %RC%
+exit /b 0
+
+:python_failed
+echo.
+echo ERROR: Installer failed. See details above.
+pause >nul
+exit /b 1

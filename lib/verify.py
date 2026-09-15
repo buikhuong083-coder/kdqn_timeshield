@@ -1,584 +1,407 @@
 # -*- coding: utf-8 -*-
-"""KDQN TimeShield installation status checker — READ ONLY, no mutation.
-
-Each function returns (ok, message). ok=True means that step is in the expected state.
-
-Tiers:
-- Required: preflight, config, hosts — fail → stop installation
-- Advisory: acl, firewall, shortcut, taskmgr — fail → warning
-
-Used by:
-- install.py (after each install step + --check mode)
-- guard.py (optional, periodic check)
-"""
-
+"""Read-only installation and protection verification."""
 import os
-import sys
 import re
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import lib.blocklists as blocklists
 import lib.common as common
 import lib.config as config
-
-# Import for use in verify_hosts + verify_firewall
-import lib.hosts as hosts
 import lib.firewall as firewall
-
-# For verify_guard_pid
+import lib.hosts as hosts
+import lib.tasks as tasks
 import lib.windows as windows
 
-_ALL_REQUIRED = {"preflight", "config", "hosts"}
+
+_LEGACY_TASKS = ("KDQN-Guard", "KDQN-Watchdog")
 
 
 def verify_packaged_install():
-    """Check the frozen payload staged in the installed APP_DIR."""
-    required = [
-        (common.get_frozen_admin_path(), "Admin"),
-        (common.get_frozen_guard_path(), "Guard"),
-        (common.get_frozen_installer_path(), "Installer"),
-        (common.get_frozen_uninstaller_path(), "Uninstaller"),
-    ]
-    for path, label in required:
+    """Check that all frozen payloads are present under the protected app dir."""
+    missing = []
+    for getter, label in (
+        (common.get_frozen_admin_path, "Admin"),
+        (common.get_frozen_guard_path, "Guard"),
+        (common.get_frozen_overlay_path, "Overlay"),
+        (common.get_frozen_installer_path, "Installer"),
+        (common.get_frozen_uninstaller_path, "Uninstaller"),
+    ):
+        path = getter()
         if not os.path.isfile(path):
-            return False, "Missing packaged {} executable: {}".format(label, path)
-    if not os.path.isdir(common.APP_DIR):
-        return False, "Missing packaged app directory: {}".format(common.APP_DIR)
-    return True, "Packaged payload OK"
+            missing.append("{} ({})".format(label, path))
+    if missing:
+        return False, "Missing packaged payload: {}".format("; ".join(missing))
+    return True, "All frozen payloads present under protected app dir"
 
 
-def verify_preflight():
-    """Check install prerequisites.
+def verify_preflight(packaged=None):
+    """Check runtime prerequisites without changing system state."""
+    if packaged is None:
+        packaged = common.is_frozen()
+    if os.name != "nt":
+        return False, "Windows is required"
+    if packaged:
+        if not os.path.isfile(common.get_frozen_guard_path()):
+            return False, "Frozen Guard executable not found: {}".format(common.get_frozen_guard_path())
+    else:
+        pythonw = common.get_pythonw_path()
+        if not pythonw:
+            return False, "pythonw.exe not found"
+        if not common.is_protected_runtime(pythonw):
+            return False, "pythonw.exe is not under a protected runtime path: {}".format(pythonw)
+        for path, label in ((common.GUARD_SCRIPT, "guard.py"), (common.ADMIN_SCRIPT, "guard_admin.py"),
+            (common.OVERLAY_SCRIPT, "timer_overlay.py")):
+            if not os.path.isfile(path):
+                return False, "Missing {}: {}".format(label, path)
 
-    Required. Returns (ok, message).
-    Checks: pythonw exists, scripts exist, BASE_DIR is writable,
-    secret.key (if present) is 32 bytes.
-
-    IMPORTANT: NEVER call crypto.load_secret() — it AUTO-CREATES a new key
-    if the file is missing, breaking the HMAC signature of installed configs.
-    """
-    # Frozen branch: verify frozen executables and BASE_DIR only.
-    # Do NOT require pythonw.exe or source scripts when frozen.
-    if common.is_frozen():
-        # During the initial packaged install the payload is still staged beside
-        # the running Installer, so validate the frozen source bundle first.
-        # verify_packaged_install() is used by post-install status checks.
-        # 1) The running frozen executable must have a valid bundle directory.
-        if not os.path.isfile(sys.executable):
-            return False, "Frozen executable missing: {}".format(sys.executable)
-
-        # 2) BASE_DIR writable
-        try:
-            if not os.path.isdir(common.BASE_DIR):
-                return False, "Data directory missing: {}".format(common.BASE_DIR)
-            if not os.access(common.BASE_DIR, os.W_OK):
-                return False, "Data directory not writable: {}".format(common.BASE_DIR)
-        except Exception as e:
-            return False, "Cannot create/verify data directory {}: {}".format(common.BASE_DIR, e)
-
-        # 3) secret.key 32 bytes (ONLY if already present)
-        if os.path.exists(common.SECRET_PATH):
-            try:
-                with open(common.SECRET_PATH, "rb") as f:
-                    data = f.read()
-                if len(data) != 32:
-                    return False, "secret.key wrong size ({} bytes, expected 32)".format(len(data))
-            except Exception as e:
-                return False, "Cannot read secret.key: {}".format(e)
-
-        return True, "Preflight OK (frozen)"
-
-    # Source (non-frozen) branch: original checks
-    # 1) pythonw.exe
-    exe = sys.executable
-    pythonw = None
-    if exe.lower().endswith("python.exe"):
-        pw = exe[:-10] + "pythonw.exe"
-        if os.path.exists(pw):
-            pythonw = pw
-    if pythonw is None:
-        pw2 = os.path.join(os.path.dirname(exe), "pythonw.exe")
-        if os.path.exists(pw2):
-            pythonw = pw2
-    if pythonw is None:
-        pythonw_path = exe[:-10] + "pythonw.exe" if exe.lower().endswith("python.exe") else os.path.join(os.path.dirname(exe), "pythonw.exe")
-        return False, "pythonw.exe not found — expected at {}".format(pythonw_path)
-
-    # 2) Scripts
-    for script_path, label in [
-        (common.GUARD_SCRIPT, "guard.py"),
-        (common.ADMIN_SCRIPT, "guard_admin.py"),
-    ]:
-        if not os.path.exists(script_path):
-            return False, "Missing script {}: {}".format(label, script_path)
-
-    # 3) BASE_DIR writable
     try:
         os.makedirs(common.BASE_DIR, exist_ok=True)
-        if not os.access(common.BASE_DIR, os.W_OK):
-            return False, "Data directory not writable: {}".format(common.BASE_DIR)
-    except Exception as e:
-        return False, "Cannot create/verify data directory {}: {}".format(common.BASE_DIR, e)
+        os.makedirs(common.LOG_DIR, exist_ok=True)
+    except Exception as exc:
+        return False, "Cannot create data directory: {}".format(exc)
 
-    # 4) secret.key 32 bytes (ONLY if already present). New machines without
-    #    a key: do NOT fail — key will be created in step 2 then verified.
-    #    Existing machines: key must be exactly 32 bytes.
-    #    NEVER call crypto.load_secret() — it auto-creates a new key,
-    #    breaking the HMAC signature of previously installed configs.
     if os.path.exists(common.SECRET_PATH):
         try:
-            with open(common.SECRET_PATH, "rb") as f:
-                data = f.read()
-            if len(data) != 32:
-                return False, "secret.key wrong size ({} bytes, expected 32)".format(len(data))
-        except Exception as e:
-            return False, "Cannot read secret.key: {}".format(e)
-
-    return True, "Preflight OK (pythonw={})".format(pythonw)
+            with open(common.SECRET_PATH, "rb") as stream:
+                size = len(stream.read())
+            if size != 32:
+                return False, "secret.key wrong size ({} bytes)".format(size)
+        except Exception as exc:
+            return False, "Cannot read secret.key: {}".format(exc)
+    return True, "Preflight OK"
 
 
 def verify_config(path=None):
-    """Re-read config and verify HMAC signature.
-
-    Required. Returns (ok, message).
-    """
     cfg, ok = config.load_validated(path)
     if ok:
         return True, "Config valid (HMAC signature OK)"
     return False, "Config INVALID: wrong signature or file missing"
 
 
-def verify_tasks():
-    """Check legacy Task Scheduler tasks (advisory) — guard now runs on-demand.
+def _resolve_task_action(packaged):
+    """Resolve the installed action and reject implicit mode changes."""
+    action = tasks.resolve_guard_action(packaged=packaged, require_exists=True)
+    if not action:
+        return None, "installed guard action is missing"
+    if bool(action.get("frozen")) != bool(packaged):
+        expected = "packaged" if packaged else "source"
+        actual = "packaged" if action.get("frozen") else "source"
+        return None, "guard action mode mismatch: expected {}, found {}".format(expected, actual)
+    return action, None
 
-    Advisory. Returns list[(name, ok, message)].
-    """
+
+def verify_current_task(packaged=None):
+    """Verify one current task, its enabled state, and its exact contract."""
+    if packaged is None:
+        packaged = common.is_frozen()
+    state_ok, state, state_message = tasks.query_state()
+    if not state_ok:
+        return False, "{} (state={})".format(state_message, state or "unknown")
+    action, action_error = _resolve_task_action(packaged)
+    if action_error:
+        return False, action_error
+    ok, message = tasks.verify_registered(action=action, packaged=packaged)
+    if not ok:
+        return False, message
+    return True, "{}; {}".format(state_message, message)
+
+
+def verify_tasks(packaged=None):
+    """Return current task result followed by legacy cleanup warnings."""
+    if packaged is None:
+        packaged = common.is_frozen()
     results = []
-    _LEGACY_TASKS = ["KDQN-Guard", "KDQN-Watchdog"]
+    ok, message = verify_current_task(packaged=packaged)
+    results.append((tasks.TASK_NAME, ok, message))
     for task_name in _LEGACY_TASKS:
-        rc, out, _ = common.run_cmd(
+        rc, out, err = common.run_cmd(
             ["schtasks", "/Query", "/TN", task_name, "/FO", "LIST", "/V"],
             timeout=15,
         )
         if rc != 0:
-            results.append((task_name, False, "Task '{}' not found (rc={})".format(task_name, rc)))
-            continue
-
-        # Parse output key-value
-        state = None
-        task_to_run = None
-        for line in out.splitlines():
-            line = line.strip()
-            if line.lower().startswith("scheduled task state:"):
-                state = line.split(":", 1)[1].strip()
-            elif line.lower().startswith("task to run:"):
-                task_to_run = line.split(":", 1)[1].strip()
-
-        if state is None or task_to_run is None:
-            results.append((task_name, False, "Task '{}' could not parse output".format(task_name)))
-            continue
-
-        if state == "Disabled":
-            results.append((task_name, False, "Task '{}' is Disabled".format(task_name)))
-            continue
-
-        if "pythonw" not in task_to_run:
-            results.append((task_name, False, "Task '{}' does not point to pythonw: {}".format(task_name, task_to_run[:100])))
-            continue
-
-        results.append((task_name, True, "Task '{}' OK (state={}, path contains pythonw)".format(task_name, state)))
-
+            results.append((task_name, False, "legacy task not found"))
+        else:
+            results.append((task_name, True, "legacy task remains and should be removed"))
     return results
 
 
-def verify_acl():
-    """Check data directory ACL: SYSTEM full + Administrators read/write.
+def _acl_entries(text, path=None):
+    """Extract principal/right pairs from standard icacls output.
 
-    Advisory. Returns (ok, message).
-    Parser handles BOTH output forms:
-    - SID: *S-1-5-18:(OI)(CI)F and *S-1-5-32-544:(OI)(CI)RX
-    - Name: NT AUTHORITY\SYSTEM:(OI)(CI)(F) and BUILTIN\Administrators:(OI)(CI)(R)
-    ACE must NOT have (I) inherited marker.
+    ``icacls`` may put the queried path and its first ACE on one line, for
+    example ``C:\\... NT AUTHORITY\\SYSTEM:(F)``. Strip that exact path
+    prefix before parsing so the drive-letter colon cannot become the
+    principal.
     """
-    rc, out, err = common.run_cmd(["icacls", common.BASE_DIR], timeout=10)
-    if rc != 0:
-        return False, "Cannot run icacls {}: {}".format(common.BASE_DIR, err.strip()[:120])
-
-    # Parse ACE from icacls output
-    # Output format (1 line): <path> <ACE1> <ACE2> ...
-    # ACE format ex: NT AUTHORITY\SYSTEM:(OI)(CI)(F) or *S-1-5-18:(OI)(CI)F
-    # May have (I) marker: BUILTIN\Administrators:(I)(OI)(CI)(R)
-
-    has_system_full = False
-    has_admin_access = False
-    has_everyone_read = False
-    inherited_found = False
-
-    ace_pattern = re.compile(
-        r'(?P<ace>(?P<principal>\*?S-1-5-\d+(-\d+)?|\*?S-1-1-\d+|Everyone|NT\s+AUTHORITY\\SYSTEM|BUILTIN\\Administrators)'
-        r':(?P<inherited>\(I\))?(?P<flags>\(OI\))?\(CI\)?\(?(?P<perm>[FRMWX]+)\)?)',
-        re.IGNORECASE,
-    )
-
-    for idx, line in enumerate(out.splitlines()):
-        if idx == 0 and line.startswith(common.BASE_DIR):
-            ace_text = line[len(common.BASE_DIR):]
-        else:
-            ace_text = line
-
-        for m in ace_pattern.finditer(ace_text):
-            principal = m.group("principal").lower()
-            inherited = m.group("inherited")
-            flags = m.group("flags") or ""
-            perm = m.group("perm").upper()
-
-            if "system" in principal or "s-1-5-18" in principal:
-                if "F" in perm and "(OI)" in flags:
-                    if inherited:
-                        inherited_found = True
-                    else:
-                        has_system_full = True
-            elif "administrators" in principal or "s-1-5-32-544" in principal:
-                if ("M" in perm or "R" in perm) and "(OI)" in flags:
-                    if inherited:
-                        inherited_found = True
-                    else:
-                        has_admin_access = True
-            elif "everyone" in principal or "s-1-1-0" in principal:
-                if "R" in perm and "X" in perm and "(OI)" in flags:
-                    if inherited:
-                        inherited_found = True
-                    else:
-                        has_everyone_read = True
-
-    if not has_system_full:
-        return False, "ACL missing SYSTEM full (OI)(CI)(F) non-inherited"
-    if not has_admin_access:
-        return False, "ACL missing Administrators (OI)(CI)(M/RX) non-inherited"
-    if not has_everyone_read:
-        return False, "ACL missing Everyone (OI)(CI)(RX) — non-elevated cannot read"
-    if inherited_found:
-        return True, "ACL OK (some inherited ACEs present — not critical)"
-
-    return True, "ACL OK (SYSTEM full + Administrators M + Everyone RX, no inherited)"
-
-
-def verify_firewall(expected_names=None):
-    """Check firewall rules exist.
-
-    Advisory. Returns (ok, message).
-    Uses netsh advfirewall firewall show rule name=all verbose — keyword "all"
-    to list all rules, then filter Name starting with KDQN-TimeShield-.
-    Does NOT use list_blocked() — it looks for rules named literally "KDQN-TimeShield-all".
-    """
-    rc, out, err = common.run_cmd(
-        ["netsh", "advfirewall", "firewall", "show", "rule", "name=all", "verbose"],
-        timeout=20,
-    )
-    if rc != 0:
-        return False, "Cannot run netsh firewall show rule: {}".format(err.strip()[:120])
-
-    # Parse output: rule blocks separated by blank line, each starts with "Rule Name:"
-    kdqn_rules = []
-    current_name = None
-    current_program = None
-    for line in out.splitlines():
+    entries = []
+    path_prefix = str(path).rstrip("\\/").casefold() if path else None
+    for line in text.splitlines():
         line = line.strip()
-        if not line:
-            # End of block
-            if current_name and current_name.startswith(common.FIREWALL_PREFIX):
-                kdqn_rules.append((current_name, current_program))
-            current_name = None
-            current_program = None
+        if not line or "(" not in line:
             continue
-        if line.lower().startswith("rule name:"):
-            current_name = line.split(":", 1)[1].strip()
-        elif line.lower().startswith("program:"):
-            current_program = line.split(":", 1)[1].strip()
-    # Handle last block
-    if current_name and current_name.startswith(common.FIREWALL_PREFIX):
-        kdqn_rules.append((current_name, current_program))
+        if path_prefix and line.casefold().startswith(path_prefix):
+            remainder = line[len(path_prefix):]
+            if not remainder or remainder[0] in " :\\/\t":
+                line = remainder.lstrip(" :\t\\/")
+        match = re.match(
+            r"^(?P<principal>.+):\s*(?P<rights>(?:\([^)]*\))+)$",
+            line,
+        )
+        if not match:
+            continue
+        principal = match.group("principal").strip().casefold()
+        rights = match.group("rights").strip().casefold()
+        if principal and rights:
+            entries.append((principal, rights))
+    return entries
 
-    if not kdqn_rules:
-        return False, "No firewall rules found matching KDQN-TimeShield-"
 
-    if expected_names:
-        kdqn_names = {name for name, _ in kdqn_rules}
-        missing = [n for n in expected_names if rule_name_expected(n) not in kdqn_names]
-        if missing:
-            return False, "Missing firewall rules for: {}".format(", ".join(missing))
+def _acl_principal(entries, *names):
+    wanted = tuple(name.casefold() for name in names)
+    return [(principal, rights) for principal, rights in entries if principal in wanted]
 
-    return True, "Found {} firewall rule(s) matching KDQN-TimeShield-".format(len(kdqn_rules))
+
+def _acl_rights_are_restrictive(rights, allowed):
+    """Require explicit allowed rights and reject inheritance/write grants."""
+    if "(i)" in rights:
+        return False
+    groups = re.findall(r"\(([^)]*)\)", rights)
+    if not groups:
+        return False
+    normalized = {
+        permission.strip().replace(" ", "")
+        for group in groups
+        for permission in group.split(",")
+    }
+    return normalized.issubset(set(allowed) | {"oi", "ci", "io"})
+
+
+def _verify_acl_path(path, admin_allowed):
+    rc, out, err = common.run_cmd(["icacls", path], timeout=10)
+    if rc != 0:
+        return False, "Cannot run icacls for {}: {}".format(path, (err or out).strip()[:160])
+
+    entries = _acl_entries(out, path=path)
+    system = _acl_principal(entries, "s-1-5-18", r"nt authority\system")
+    admins = _acl_principal(entries, "s-1-5-32-544", r"builtin\administrators", "administrators")
+    everyone = _acl_principal(entries, "s-1-1-0", "everyone")
+    allowed_principals = {
+        "s-1-5-18", r"nt authority\system",
+        "s-1-5-32-544", r"builtin\administrators", "administrators",
+        "s-1-1-0", "everyone",
+    }
+    unexpected = [principal for principal, _rights in entries
+                  if principal not in allowed_principals]
+    if unexpected:
+        return False, "ACL for {} contains unexpected principals: {}".format(
+            path, ", ".join(sorted(set(unexpected)))
+        )
+    if not system or not any(_acl_rights_are_restrictive(rights, {"f"}) for _, rights in system):
+        return False, "ACL for {} lacks restrictive SYSTEM full access".format(path)
+    if not admins or not all(_acl_rights_are_restrictive(rights, admin_allowed) for _, rights in admins):
+        return False, "ACL for {} grants Administrators write access or is malformed".format(path)
+    if not everyone or not all(_acl_rights_are_restrictive(rights, {"rx", "r"}) for _, rights in everyone):
+        return False, "ACL for {} grants Everyone write access or is malformed".format(path)
+    return True, "ACL is restrictive for {}".format(path)
+
+
+def verify_acl():
+    """Require non-inherited, least-privilege ACLs on the data boundary."""
+    checked = [
+        (common.BASE_DIR, {"rx", "r"}),
+        (common.LOG_DIR, {"rx", "r"}),
+    ]
+    if os.path.isdir(common.APP_DIR):
+        # The installer permits elevated administrators to update the payload,
+        # while SYSTEM owns it and Everyone remains read/execute only.
+        checked.append((common.APP_DIR, {"rx", "r", "m"}))
+    acl_maintenance_paths = {
+        common.CONFIG_PATH,
+        common.SECRET_PATH,
+        common.PASSWORD_PATH,
+    }
+    for path in (
+            common.CONFIG_PATH,
+            common.SECRET_PATH,
+            common.PASSWORD_PATH,
+            common.GUARD_PID_FILE,
+    ):
+        if os.path.isfile(path):
+            admin_allowed = {"r", "wdac"} if path in acl_maintenance_paths else {"r"}
+            checked.append((path, admin_allowed))
+    for path, admin_allowed in checked:
+        ok, message = _verify_acl_path(path, admin_allowed)
+        if not ok:
+            return False, message
+    return True, "ACLs are restrictive on the protected install boundary"
 
 
 def rule_name_expected(name):
-    """Return expected KDQN-TimeShield rule name for a display name."""
     clean = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
     return "{}{}".format(common.FIREWALL_PREFIX, clean)
 
 
-def verify_hosts(expected_domains):
-    """Check the hosts file contains the correct blocklist.
+def verify_firewall(expected_names=None, expected_rule_names=None):
+    """Verify that firewall enumeration works and expected rules exist."""
+    ok, names, message = firewall.list_rules_status()
+    if not ok:
+        return False, message
+    current = set(names)
+    missing = []
+    if expected_names:
+        missing.extend(
+            rule_name_expected(name)
+            for name in expected_names
+            if rule_name_expected(name) not in current
+        )
+    if expected_rule_names:
+        missing.extend(name for name in expected_rule_names if name not in current)
+    if missing:
+        return False, "Missing firewall rules: {}".format(", ".join(missing))
+    return True, "{}; rules are managed by KDQN toggle".format(message)
 
-    Required. Returns (ok, message).
-    Uses hosts.apply(expected, write=False) → ok=True and changed=False = pass.
-    """
+
+def verify_hosts(expected_domains):
     ok, changed = hosts.apply(expected_domains, write=False)
     if not ok:
-        return False, "Hosts: check error (cannot read hosts file?)"
+        return False, "Hosts file cannot be read"
     if changed:
-        return False, "Hosts: blocklist does NOT match — needs update"
-    return True, "Hosts: blocklist matches ({} domain(s))".format(len(expected_domains))
+        return False, "Hosts blocklist does not match expected state"
+    return True, "Hosts blocklist matches ({} domain(s))".format(len(expected_domains))
 
 
 def verify_shortcut():
-    """Check Desktop shortcut exists.
-
-    Advisory. Returns (ok, message).
-    Checks new name (KDQN TimeShield.lnk) plus 2 legacy names.
-    """
-    try:
-        desktop = os.path.join(os.environ.get("USERPROFILE", ""), "Desktop")
-    except Exception:
-        return False, "Could not find Desktop path"
-
-    names = [
-        "KDQN TimeShield.lnk",
-        "KDQN - Cai dat.lnk",
-        "KDQN — Cài đặt.lnk",  # em-dash
-    ]
-    found = []
-    for name in names:
-        path = os.path.join(desktop, name)
-        if os.path.exists(path):
-            found.append(name)
-
-    if found:
-        return True, "Shortcut found: {}".format(found[0])
-    return False, "No KDQN TimeShield shortcut on Desktop (checked 3 names)"
+    desktop = os.path.join(os.environ.get("USERPROFILE", ""), "Desktop")
+    path = os.path.join(desktop, "KDQN TimeShield.lnk")
+    if os.path.isfile(path):
+        return True, "Shortcut found: {}".format(path)
+    return False, "KDQN TimeShield shortcut not found"
 
 
 def verify_taskmgr():
-    """Check Task Manager policy AND other HKLM session policies (advisory).
-
-    Returns (ok, message). ok=True when DisableTaskMgr=1 (primary policy).
-    Other policies (DisableRegistryTools, NoDispCPL, DisableControlPanel)
-    are reported in the message but do not affect ok — they are extra
-    hardening, not required for the session to function.
-    """
     try:
         import winreg
         key = winreg.OpenKey(
             winreg.HKEY_LOCAL_MACHINE,
             r"Software\Microsoft\Windows\CurrentVersion\Policies\System",
         )
-        expected = ["DisableTaskMgr", "DisableRegistryTools", "NoDispCPL", "DisableControlPanel"]
-        found = {}
-        for name in expected:
+        values = {}
+        for name in ("DisableTaskMgr", "DisableRegistryTools", "NoDispCPL", "DisableControlPanel"):
             try:
-                val, _ = winreg.QueryValueEx(key, name)
-                found[name] = val
+                values[name] = winreg.QueryValueEx(key, name)[0]
             except FileNotFoundError:
-                found[name] = None
+                values[name] = None
         winreg.CloseKey(key)
-        primary_ok = found.get("DisableTaskMgr") == 1
-        secondary = {n: (v == 1) for n, v in found.items() if n != "DisableTaskMgr"}
-        sec_count = sum(1 for v in secondary.values() if v)
-        sec_total = len(secondary)
-        msg = "TaskMgr={} (primary), secondary policies {}/{} set (RegistryTools={}, NoDispCPL={}, ControlPanel={})".format(
-            "disabled" if primary_ok else "ENABLED",
-            sec_count, sec_total,
-            "blocked" if secondary.get("DisableRegistryTools") else "open",
-            "blocked" if secondary.get("NoDispCPL") else "open",
-            "blocked" if secondary.get("DisableControlPanel") else "open",
+        primary = values.get("DisableTaskMgr") == 1
+        return primary, "TaskMgr {} (other policies set: {})".format(
+            "disabled" if primary else "enabled", sum(value == 1 for value in values.values()) - int(primary),
         )
-        return primary_ok, msg
-    except FileNotFoundError:
-        return False, "Registry key HKLM\\Policies\\System does not exist"
-    except ImportError:
-        return False, "Cannot import winreg (not running on Windows?)"
-    except Exception as e:
-        return False, "Error checking session policies (HKLM): {}".format(e)
+    except Exception as exc:
+        return False, "Session policy check failed: {}".format(exc)
 
 
 def verify_guard_pid():
-    """Check guard PID file points to a live guard process (advisory).
-
-    Returns (ok, message). A stale PID file that references a non-guard process
-    or a dead process means guard_admin._kill_guard may kill nothing or, worse,
-    an unrelated process. Note: _kill_guard already uses windows.is_pid_guard to
-    refuse killing non-guard PIDs; this check is purely diagnostic.
-    """
     if not os.path.exists(common.GUARD_PID_FILE):
-        return True, "guard.pid not present (guard not running)"
+        return False, "guard.pid not present"
     try:
-        with open(common.GUARD_PID_FILE, "r") as f:
-            pid = f.read().strip()
-    except Exception as e:
-        return False, "guard.pid exists but cannot read: {}".format(e)
-    if not pid:
-        return False, "guard.pid is empty (stale)"
-    if not windows.is_pid_guard(pid):
-        return False, "guard.pid ({}) is stale (not a live guard process)".format(pid)
-    return True, "guard.pid ({}) points to a live guard process".format(pid)
+        with open(common.GUARD_PID_FILE, "r", encoding="ascii") as stream:
+            pid = stream.read().strip()
+    except Exception as exc:
+        return False, "guard.pid unreadable: {}".format(exc)
+    if not pid or not windows.is_pid_guard(pid):
+        return False, "guard.pid ({}) is stale or not a guard".format(pid)
+    return True, "guard.pid ({}) points to a live guard".format(pid)
 
 
-def run_all(expected_hosts=None):
-    """Run all 8 verify functions, return a results dict.
-
-    Returns: {
-        "preflight": (ok, message),
-        "config": (ok, message),
-        "tasks": [(name, ok, message), ...],
-        "acl": (ok, message),
-        "firewall": (ok, message),
-        "hosts": (ok, message),
-        "shortcut": (ok, message),
-        "taskmgr": (ok, message),
+def run_all(
+        expected_hosts=None,
+        packaged=None,
+        expected_firewall_names=None,
+        expected_firewall_rule_names=None,
+):
+    """Run all read-only checks and return a structured result dictionary."""
+    if packaged is None:
+        packaged = common.is_frozen()
+    results = {
+        "preflight": verify_preflight(packaged=packaged),
+        "config": verify_config(),
+        "tasks": verify_tasks(packaged=packaged),
+        "acl": verify_acl(),
+        "firewall": verify_firewall(
+            expected_names=expected_firewall_names,
+            expected_rule_names=expected_firewall_rule_names,
+        ),
+        "shortcut": verify_shortcut(),
+        "taskmgr": verify_taskmgr(),
+        "guard_pid": verify_guard_pid(),
     }
-    """
-    results = {}
-
-    results["preflight"] = verify_preflight()
-    results["config"] = verify_config()
-
-    # Hosts: needs expected domains to check
-    if expected_hosts is not None:
-        results["hosts"] = verify_hosts(expected_hosts)
-    else:
-        # Try to read config for effective web_blocklist (includes Discord merge)
+    if expected_hosts is None:
         try:
-            cfg, _ = config.load_validated()
-            _, expected = blocklists.get_effective_blocklists(cfg)
+            cfg, valid = config.load_validated()
+            if valid and cfg.get("blocking_enabled", True):
+                _processes, expected_hosts = blocklists.get_effective_blocklists(cfg)
+            else:
+                expected_hosts = []
         except Exception:
-            expected = []
-        results["hosts"] = verify_hosts(expected)
-
-    results["tasks"] = verify_tasks()
-    results["acl"] = verify_acl()
-    results["firewall"] = verify_firewall()
-    results["shortcut"] = verify_shortcut()
-    results["taskmgr"] = verify_taskmgr()
-    results["guard_pid"] = verify_guard_pid()
-
-    # Packaged installs: verify the frozen payload staged in APP_DIR.
-    # Only relevant when running frozen or when a packaged payload exists.
-    if common.is_frozen() or os.path.isfile(common.get_frozen_admin_path()):
+            expected_hosts = []
+    results["hosts"] = verify_hosts(expected_hosts)
+    if packaged:
         results["packaged"] = verify_packaged_install()
-
     return results
 
 
+def _task_failures(results):
+    failures = []
+    for name, ok, message in results.get("tasks", []):
+        if name == tasks.TASK_NAME and not ok:
+            failures.append("task: {}".format(message))
+    return failures
+
+
 def format_summary(results, exit_on_required_fail=True):
-    """Print verify results summary.
+    """Print checks, requiring every protection boundary to be proven."""
+    required = []
+    warnings = []
+    for key in ("preflight", "config", "hosts", "firewall", "acl", "packaged"):
+        if key not in results:
+            continue
+        ok, message = results.get(key, (False, "not run"))
+        label = key.capitalize()
+        print("  [{}] {}: {}".format("OK" if ok else "ERROR", label, message))
+        if not ok:
+            required.append("{}: {}".format(key, message))
 
-    Required fail → "ERROR" + if exit_on_required_fail → sys.exit(1)
-    Advisory fail → "WARNING"
-    All required OK → "All required steps: OK"
-    Advisory fails → list warnings.
-    """
-    required_fail = []
-    advisory_fail = []
-
-    # 1) preflight
-    ok, msg = results.get("preflight", (False, "not run"))
-    if ok:
-        print("  [OK]      Preflight: {}".format(msg))
-    else:
-        print("  [ERROR]   Preflight: {}".format(msg))
-        required_fail.append("preflight: {}".format(msg))
-
-    # 2) config
-    ok, msg = results.get("config", (False, "not run"))
-    if ok:
-        print("  [OK]      Config: {}".format(msg))
-    else:
-        print("  [ERROR]   Config: {}".format(msg))
-        required_fail.append("config: {}".format(msg))
-
-    # 3) tasks (advisory — guard runs on-demand, check for leftover legacy tasks)
-    tasks = results.get("tasks", [])
-    for name, ok, msg in tasks:
-        if ok:
-            print("  [WARNING] Task {} leftover: {}".format(name, msg))
-            advisory_fail.append("task {}: {}".format(name, msg))
+    task_results = results.get("tasks", [])
+    for name, ok, message in task_results:
+        if name == tasks.TASK_NAME:
+            print("  [{}] Current task {}: {}".format("OK" if ok else "ERROR", name, message))
+            if not ok:
+                required.append("task: {}".format(message))
+        elif ok:
+            print("  [WARNING] Legacy task {}: {}".format(name, message))
+            warnings.append("legacy task {}: {}".format(name, message))
         else:
-            print("  [OK]      Task {}: {}".format(name, msg))
+            print("  [OK] Legacy task {}: {}".format(name, message))
 
-    # 4) hosts
-    ok, msg = results.get("hosts", (False, "not run"))
-    if ok:
-        print("  [OK]      Hosts: {}".format(msg))
-    else:
-        print("  [ERROR]   Hosts: {}".format(msg))
-        required_fail.append("hosts: {}".format(msg))
-
-    # 5) ACL (advisory)
-    ok, msg = results.get("acl", (False, "not run"))
-    if ok:
-        print("  [OK]      ACL: {}".format(msg))
-    else:
-        print("  [WARNING] ACL: {}".format(msg))
-        advisory_fail.append("acl: {}".format(msg))
-
-    # 6) Firewall (advisory)
-    ok, msg = results.get("firewall", (False, "not run"))
-    if ok:
-        print("  [OK]      Firewall: {}".format(msg))
-    else:
-        print("  [WARNING] Firewall: {}".format(msg))
-        advisory_fail.append("firewall: {}".format(msg))
-
-    # 7) Shortcut (advisory)
-    ok, msg = results.get("shortcut", (False, "not run"))
-    if ok:
-        print("  [OK]      Shortcut: {}".format(msg))
-    else:
-        print("  [WARNING] Shortcut: {}".format(msg))
-        advisory_fail.append("shortcut: {}".format(msg))
-
-    # 8) TaskMgr + session policies (advisory)
-    ok, msg = results.get("taskmgr", (False, "not run"))
-    if ok:
-        print("  [OK]      Session policies: {}".format(msg))
-    else:
-        print("  [WARNING] Session policies: {}".format(msg))
-        advisory_fail.append("session_policies: {}".format(msg))
-
-    # 9) guard.pid (advisory)
-    ok, msg = results.get("guard_pid", (False, "not run"))
-    if ok:
-        print("  [OK]      Guard PID: {}".format(msg))
-    else:
-        print("  [WARNING] Guard PID: {}".format(msg))
-        advisory_fail.append("guard_pid: {}".format(msg))
-
-    # 10) packaged payload (advisory; present only for frozen installs)
-    if "packaged" in results:
-        ok, msg = results["packaged"]
-        if ok:
-            print("  [OK]      Packaged payload: {}".format(msg))
-        else:
-            print("  [ERROR]   Packaged payload: {}".format(msg))
-            required_fail.append("packaged: {}".format(msg))
+    for key in ("shortcut", "taskmgr", "guard_pid"):
+        if key not in results:
+            continue
+        ok, message = results[key]
+        print("  [{}] {}: {}".format("OK" if ok else "WARNING", key.capitalize(), message))
+        if not ok:
+            warnings.append("{}: {}".format(key, message))
 
     print()
-    if required_fail:
-        print("ERROR: {} required step(s) failed:".format(len(required_fail)))
-        for f in required_fail:
-            print("  - {}".format(f))
+    if required:
+        print("ERROR: {} required check(s) failed.".format(len(required)))
+        for item in required:
+            print("  - {}".format(item))
         if exit_on_required_fail:
-            print()
-            print("Installation NOT complete — fix the errors above and re-run.")
-            sys.exit(1)
+            print("Installation NOT complete.")
+            raise SystemExit(1)
     else:
-        print("All required steps: OK")
-
-    if advisory_fail:
-        print()
-        print("WARNING: {} advisory check(s) have issues:".format(len(advisory_fail)))
-        for f in advisory_fail:
-            print("  - {}".format(f))
-
-    return len(required_fail) == 0
+        print("All required checks: OK")
+    if warnings:
+        print("WARNING: {} advisory check(s) need attention.".format(len(warnings)))
+        for item in warnings:
+            print("  - {}".format(item))
+    return not required

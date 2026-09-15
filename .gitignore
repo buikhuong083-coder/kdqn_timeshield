@@ -1,20 +1,13 @@
-.vibecode-backup*/
-
-# Dev harness (never public)
-process/
-.claude/
-.agents/
-.codex/
-.remember/
-AGENTS.md
-CLAUDE.md
-.vc-installed-files
-.vc-version
+# OpenCode project configuration and durable project context are intentional.
+# Generated runtime state stays outside version control.
 
 # Runtime temp artifacts
 *.log
 _restart_guard.log
 _test_guard_logic.py
+.tmp-pyinstaller/
+.tmp-tcl-runtime-*/
+Q
 
 # Python
 __pycache__/
@@ -33,3 +26,6 @@ packaging/out/
 *.key
 secret.key
 admin.hash
+
+# Local agent/editor state
+.claude/

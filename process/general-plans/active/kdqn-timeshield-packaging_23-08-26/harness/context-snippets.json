@@ -1,0 +1,59 @@
+{
+  "task": "KDQN TimeShield Recovery data-cleanup WinError 32 investigation",
+  "snippets": [
+    {
+      "file": "uninstall.py",
+      "lines": "50-67",
+      "description": "Recovery result identity",
+      "content": "_write_recovery_result assigns recovery_pid from os.getpid and labels pid_role as uninstaller; this is the diagnostic writer identity, not a lock-owner query."
+    },
+    {
+      "file": "uninstall.py",
+      "lines": "1011-1121",
+      "description": "Tree cleanup and sharing-violation handling",
+      "content": "_remove_tree clears attributes, moves out of a target cwd when needed, retries retryable cleanup errors, verifies residue is gone, and records failed path, WinError, retry count, and lock diagnostics."
+    },
+    {
+      "file": "uninstall.py",
+      "lines": "1141-1181",
+      "description": "Data cleanup branches",
+      "content": "_remove_data removes the full base directory; _remove_packaged_data removes sensitive files and then removes common.LOG_DIR through _remove_tree."
+    },
+    {
+      "file": "uninstall.py",
+      "lines": "1208-1349",
+      "description": "Recovery lifecycle ordering",
+      "content": "Recovery determines its target, passes process-stop and task-delete gates, and reaches data-cleanup after payload cleanup."
+    },
+    {
+      "file": "lib/common.py",
+      "lines": "205-235",
+      "description": "Logging file lifetime",
+      "content": "log writes with scoped open blocks and falls back to a temporary log when ProgramData logging fails."
+    },
+    {
+      "file": "packaging/kdqn-timeshield.iss",
+      "lines": "348-376",
+      "description": "Inno Recovery invocation",
+      "content": "Inno extracts Recovery to {tmp}, runs it with --recovery and --result-file, uses {tmp} as working directory, and waits until termination."
+    },
+    {
+      "file": "packaging/kdqn-timeshield.iss",
+      "lines": "390-423",
+      "description": "Fail-closed installer gate",
+      "content": "Inno reads the Recovery result, reports a nonzero exit or remaining residue, and cancels the new installation."
+    },
+    {
+      "file": "packaging/recovery_bootstrap.py",
+      "lines": "95-108",
+      "description": "Recovery dispatch",
+      "content": "The bootstrap appends --recovery when needed and calls uninstall.main, returning its exit code."
+    },
+    {
+      "file": "process/general-plans/active/kdqn-timeshield-packaging_23-08-26/kdqn-timeshield-packaging_PLAN_23-08-26.md",
+      "lines": "226-263,355-364",
+      "description": "Packaging verification gate",
+      "content": "The plan requires uninstall cleanup evidence and states that target and clean-VM runtime evidence remain pending; the release verdict is conditional."
+    }
+  ]
+}

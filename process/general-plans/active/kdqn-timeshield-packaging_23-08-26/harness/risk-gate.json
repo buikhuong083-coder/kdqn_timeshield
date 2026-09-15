@@ -1,0 +1,12 @@
+{
+  "task": "KDQN TimeShield Recovery data-cleanup WinError 32 investigation",
+  "planPath": "process/general-plans/active/kdqn-timeshield-packaging_23-08-26/kdqn-timeshield-packaging_PLAN_23-08-26.md",
+  "riskLevel": "high",
+  "riskClasses": [
+    "schema/data migration or destructive data mutation",
+    "deploy/runtime/container/proxy/gateway behavior"
+  ],
+  "mustStopBeforeFinalize": true,
+  "humanApprovalRequired": true,
+  "why": "Recovery destructively removes protected ProgramData and gates installer replacement. The target cleanup failure can leave protected residue, and the exact lock owner and target binary identity are unresolved."
+}

@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     This script orchestrates the build process using PyInstaller and Inno Setup Compiler (ISCC).
-    It builds four PyInstaller specs from the packaging directory and then compiles the Inno Setup script.
+    It builds six PyInstaller specs from the packaging directory and then compiles the Inno Setup script.
 
 .PARAMETER Clean
     If specified, cleans the build output directory before building.
@@ -49,36 +49,53 @@ try {
     New-Item -ItemType Directory -Path $distDir -Force | Out-Null
     New-Item -ItemType Directory -Path $workDir -Force | Out-Null
 
-    # Check for pyinstaller command
+    # Check for pyinstaller command, then fall back to the project environment.
     Write-Host "Checking for pyinstaller..."
-    $pyinstallerPath = Get-Command pyinstaller -ErrorAction SilentlyContinue
-    if (-not $pyinstallerPath) {
-        $pyinstallerPath = Get-Command pyinstaller.exe -ErrorAction SilentlyContinue
+    $pyinstallerCommand = $null
+    $pyinstallerPath = Get-Command pyinstaller.exe -ErrorAction SilentlyContinue
+    if ($pyinstallerPath) {
+        $pyinstallerCommand = $pyinstallerPath.Source
+    } else {
+        $localPyinstaller = Join-Path $repoRoot '.venv\Scripts\pyinstaller.exe'
+        if (Test-Path -LiteralPath $localPyinstaller) {
+            $pyinstallerCommand = $localPyinstaller
+        }
     }
-    if (-not $pyinstallerPath) {
+    if (-not $pyinstallerCommand) {
         throw "pyinstaller command not found. Please ensure PyInstaller is installed and available in PATH."
     }
-    $pyinstallerCommand = $pyinstallerPath.Source
     Write-Host "Found pyinstaller at: $pyinstallerCommand"
 
-    # Check for iscc command (Inno Setup Compiler)
+    # Check for iscc command (Inno Setup Compiler), including common local installs.
     Write-Host "Checking for iscc (Inno Setup Compiler)..."
-    $isccPath = Get-Command iscc -ErrorAction SilentlyContinue
-    if (-not $isccPath) {
-        $isccPath = Get-Command iscc.exe -ErrorAction SilentlyContinue
+    $isccCommand = $null
+    $isccPath = Get-Command iscc.exe -ErrorAction SilentlyContinue
+    if ($isccPath) {
+        $isccCommand = $isccPath.Source
+    } else {
+        $isccCandidates = @(
+            (Join-Path $env:LOCALAPPDATA 'Programs\Antigravity IDE\resources\app\node_modules\innosetup\bin\ISCC.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'),
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe')
+        )
+        $isccCommand = $isccCandidates |
+            Where-Object { $_ -and (Test-Path -LiteralPath $_) } |
+            Select-Object -First 1
     }
-    if (-not $isccPath) {
+    if (-not $isccCommand) {
         throw "iscc command not found. Please ensure Inno Setup Compiler is installed and available in PATH."
     }
-    $isccCommand = $isccPath.Source
     Write-Host "Found iscc at: $isccCommand"
 
-    # Define the four PyInstaller spec files
+    # Define the six PyInstaller spec files
     $specFiles = @(
         'pyinstaller_admin.spec',
         'pyinstaller_guard.spec',
+        'pyinstaller_overlay.spec',
         'pyinstaller_install.spec',
-        'pyinstaller_uninstall.spec'
+        'pyinstaller_uninstall.spec',
+        'pyinstaller_recovery.spec'
     )
 
     # Build each spec with PyInstaller
@@ -91,6 +108,7 @@ try {
         Write-Host "Building $specFile with PyInstaller..."
         $pyinstallerArgs = @(
             '--clean',
+            '--noconfirm',
             "--workpath=$workDir",
             "--distpath=$distDir",
             $specPath
@@ -118,7 +136,7 @@ try {
     }
 
     # Inno writes to ../build_output/dist relative to packaging/.
-    $expectedOutput = Join-Path $distDir 'KDQN-TimeShield-Setup.exe'
+    $expectedOutput = Join-Path $distDir 'KDQN-TimeShield-Setup-1.0.13.exe'
     Write-Host "Build completed successfully."
     Write-Host "Expected installer output: $expectedOutput"
     

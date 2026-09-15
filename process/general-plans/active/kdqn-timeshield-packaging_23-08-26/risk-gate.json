@@ -1,0 +1,68 @@
+{
+  "plan_id": "kdqn-timeshield-packaging_PLAN_23-08-26",
+  "phase": "VALIDATE",
+  "gate_verdict": "CONDITIONAL",
+  "risks": [
+    {
+      "id": "R1",
+      "description": "PyInstaller misses an import or binary dependency",
+      "likelihood": "Medium",
+      "impact": "App crashes on launch",
+      "mitigation": "Use source import audit plus PyInstaller warnings, add only evidence-based hidden imports/binaries, and test on a no-Python VM.",
+      "status": "open"
+    },
+    {
+      "id": "R2",
+      "description": "Inno Setup lifecycle diverges from shared installer authority",
+      "likelihood": "Medium",
+      "impact": "Inconsistent protection",
+      "mitigation": "Keep Pascal Script orchestration-only and route all security mutations through the frozen installer bootstrap/shared authority.",
+      "status": "open"
+    },
+    {
+      "id": "R3",
+      "description": "Frozen executable resolution is wrong",
+      "likelihood": "High",
+      "impact": "Guard/Admin or UAC relaunch fails",
+      "mitigation": "Use explicit packaged executable paths; never require a general pythonw.exe or .py script on target; prove in a no-Python smoke test.",
+      "status": "open"
+    },
+    {
+      "id": "R4",
+      "description": "Antivirus flags PyInstaller bundle",
+      "likelihood": "Medium",
+      "impact": "Install blocked",
+      "mitigation": "Code signing (future); submit to AV vendors; --onedir less suspicious than --onefile.",
+      "status": "open"
+    },
+    {
+      "id": "R5",
+      "description": "UAC prompt not shown / elevation fails",
+      "likelihood": "Low",
+      "impact": "Install silent fail",
+      "mitigation": "Inno PrivilegesRequired=admin; run the frozen installer bootstrap and verify its exit code.",
+      "status": "open"
+    },
+    {
+      "id": "R6",
+      "description": "Target Python presence differs",
+      "likelihood": "Low",
+      "impact": "Packaged mode must be independent of it",
+      "mitigation": "Packaged paths invoke only frozen executables; source mode continues to use the developer's Python.",
+      "status": "open"
+    },
+    {
+      "id": "R7",
+      "description": "Local validation unavailable (PyInstaller/ISCC missing)",
+      "likelihood": "High (current)",
+      "impact": "Cannot validate locally",
+      "mitigation": "CI + clean VM validation mandatory before release.",
+      "status": "open"
+    }
+  ],
+  "conditions_to_pass": [
+    "CI workflow green on windows-latest",
+    "Clean VM test passes AC1-AC8",
+    "Code signing placeholder added (optional for this phase)"
+  ]
+}

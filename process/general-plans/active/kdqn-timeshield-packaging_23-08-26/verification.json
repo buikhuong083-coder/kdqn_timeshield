@@ -1,0 +1,91 @@
+{
+  "plan_id": "kdqn-timeshield-packaging_PLAN_23-08-26",
+  "phase": "VALIDATE",
+  "acceptance_criteria": [
+    {
+      "id": "AC1",
+      "description": "Admin GUI launches elevated via UAC without a console",
+      "verification_method": "Run dist\\KDQN-TimeShield-Admin\\KDQN-TimeShield-Admin.exe on clean VM (no Python) -> GUI opens, UAC prompt shown, no console window",
+      "status": "pending",
+      "evidence": null
+    },
+    {
+      "id": "AC2",
+      "description": "Guard process spawns from Admin GUI using packaged Guard executable",
+      "verification_method": "Start session from Admin GUI -> Task Manager shows KDQN-TimeShield-Guard.exe (not pythonw.exe) running elevated",
+      "status": "pending",
+      "evidence": null
+    },
+    {
+      "id": "AC3",
+      "description": "Config stored at C:\\ProgramData\\KDQN-TimeShield\\config.json with HMAC-SHA256 + secret key",
+      "verification_method": "Inspect config.json exists, validate HMAC with key at C:\\ProgramData\\KDQN-TimeShield\\key.bin",
+      "status": "pending",
+      "evidence": null
+    },
+    {
+      "id": "AC4",
+      "description": "ACL on C:\\ProgramData\\KDQN-TimeShield\\app and lib: System+Admins write, Users read/execute",
+      "verification_method": "icacls C:\\ProgramData\\KDQN-TimeShield\\app -> verify BUILTIN\\Administrators:(OI)(CI)F, NT AUTHORITY\\SYSTEM:(OI)(CI)F, BUILTIN\\Users:(OI)(CI)RX",
+      "status": "pending",
+      "evidence": null
+    },
+    {
+      "id": "AC5",
+      "description": "Firewall outbound block rules created with prefix KDQN-TimeShield-",
+      "verification_method": "netsh advfirewall firewall show rule name=all | findstr KDQN-TimeShield",
+      "status": "pending",
+      "evidence": null
+    },
+    {
+      "id": "AC6",
+      "description": "Hosts block zone appended with KDQN-TimeShield-BLOCK-START/END delimiters",
+      "verification_method": "type C:\\Windows\\System32\\drivers\\etc\\hosts | findstr KDQN-TimeShield",
+      "status": "pending",
+      "evidence": null
+    },
+    {
+      "id": "AC7",
+      "description": "DoH policies set in HKLM\\SOFTWARE\\Policies",
+      "verification_method": "reg query HKLM\\SOFTWARE\\Policies /s | findstr /i doh",
+      "status": "pending",
+      "evidence": null
+    },
+    {
+      "id": "AC8",
+      "description": "Desktop shortcut exists, targets installed Admin exe, Run as administrator checked",
+      "verification_method": "Right-click shortcut -> Properties -> Advanced -> verify 'Run as administrator' checked, target is C:\\ProgramData\\KDQN-TimeShield\\app\\Admin\\KDQN-TimeShield-Admin.exe",
+      "status": "pending",
+      "evidence": null
+    }
+  ],
+  "additional_verification": [
+    {
+      "id": "AC9",
+      "description": "Uninstall cleans all Blast Radius items",
+      "verification_method": "Run uninstall -> verify firewall rules, hosts zone, registry values, shortcut, app dir, ACLs all removed",
+      "status": "pending",
+      "evidence": null
+    },
+    {
+      "id": "AC10",
+      "description": "Source and packaged verification are distinct",
+      "verification_method": "Run 'python install.py --check' for source compatibility; run frozen verification bootstrap on no-Python packaged install; record both results",
+      "status": "pending",
+      "evidence": null
+    }
+  ],
+  "tool_availability": {
+    "pyinstaller": "unavailable",
+    "iscc": "unavailable",
+    "clean_vm": "unverified"
+  },
+  "commands_to_run_when_tools_available": [
+    "cd packaging && pyinstaller pyinstaller_admin.spec",
+    "cd packaging && pyinstaller pyinstaller_guard.spec",
+    "cd packaging && pyinstaller pyinstaller_install.spec",
+    "cd packaging && pyinstaller pyinstaller_uninstall.spec",
+    "iscc kdqn-timeshield.iss",
+    "packaging\\build.ps1 -Clean"
+  ]
+}

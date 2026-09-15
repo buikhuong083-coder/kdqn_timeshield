@@ -14,10 +14,6 @@ a = Analysis(
     binaries=[],
     datas=[],  # lib/ is imported as Python modules, not copied as data
     hiddenimports=[
-        # Standard library
-        'tkinter',
-        'tkinter.ttk',
-        'tkinter.messagebox',
         # lib modules (evidence-based from source imports)
         'lib.blocklists',
         'lib.common',
@@ -28,6 +24,7 @@ a = Analysis(
         'lib.network',
         'lib.windows',
         'lib.verify',
+        'lib.tasks',
     ],
     hookspath=[],
     hooksconfig={},

@@ -1,0 +1,85 @@
+{
+  "plan_id": "kdqn-timeshield-packaging_PLAN_23-08-26",
+  "phase": "VALIDATE",
+  "snippets": [
+    {
+      "file": "install.py",
+      "lines": "216-425",
+      "purpose": "Post-install security mutations (key gen, config, ACLs, firewall, hosts, registry, shortcut)",
+      "relevant_to": "Frozen installer bootstrap delegation"
+    },
+    {
+      "file": "guard_admin.py",
+      "lines": "37-49",
+      "purpose": "Admin GUI elevation check and UAC relaunch logic",
+      "relevant_to": "F1 - Packaged Admin executable must elevate"
+    },
+    {
+      "file": "guard_admin.py",
+      "lines": "214-232",
+      "purpose": "Spawns guard process from GUI using Python executable path",
+      "relevant_to": "F2 - Must resolve to frozen Guard executable in packaged mode"
+    },
+    {
+      "file": "lib/common.py",
+      "lines": "13-36",
+      "purpose": "APP_DIR, CONFIG_PATH, KEY_PATH, LOG_DIR constants",
+      "relevant_to": "Packaged runtime path resolution (C:\\ProgramData\\KDQN-TimeShield\\app)"
+    },
+    {
+      "file": "lib/common.py",
+      "lines": "91-112",
+      "purpose": "run_elevated, create_shortcut (COM + cscript fallback)",
+      "relevant_to": "F1 elevation, shortcut creation without mandatory pythoncom/win32com"
+    },
+    {
+      "file": "lib/verify.py",
+      "lines": "35-90",
+      "purpose": "verify_install() - checks ProgramData layout, ACLs, key, config, firewall, hosts, registry, shortcut",
+      "relevant_to": "AC1-AC8 verification evidence"
+    },
+    {
+      "file": "uninstall.py",
+      "lines": "1-112",
+      "purpose": "Uninstall authority - stops guard, removes firewall rules, hosts zone, registry, ACLs, shortcuts, app dir",
+      "relevant_to": "Frozen uninstaller bootstrap delegation"
+    },
+    {
+      "file": "packaging/pyinstaller_admin.spec",
+      "purpose": "PyInstaller spec for KDQN-TimeShield-Admin.exe (onedir, windowed)",
+      "relevant_to": "Build artifact for ISS AdminDir"
+    },
+    {
+      "file": "packaging/pyinstaller_guard.spec",
+      "purpose": "PyInstaller spec for KDQN-TimeShield-Guard.exe (onedir, console for --debug)",
+      "relevant_to": "Build artifact for ISS GuardDir"
+    },
+    {
+      "file": "packaging/pyinstaller_install.spec",
+      "purpose": "PyInstaller spec for KDQN-TimeShield-Installer.exe (frozen bootstrap)",
+      "relevant_to": "ISS Run section payload"
+    },
+    {
+      "file": "packaging/pyinstaller_uninstall.spec",
+      "purpose": "PyInstaller spec for KDQN-TimeShield-Uninstaller.exe (frozen bootstrap)",
+      "relevant_to": "ISS UninstallRun section payload"
+    },
+    {
+      "file": "packaging/kdqn-timeshield.iss",
+      "purpose": "Inno Setup script - installs 4 bundles to {commonappdata}\\KDQN-TimeShield, runs frozen installer/uninstaller",
+      "relevant_to": "Final installer assembly"
+    },
+    {
+      "file": "packaging/build.ps1",
+      "purpose": "Build orchestrator - runs 4 PyInstaller specs then ISCC",
+      "relevant_to": "Reproducible build command"
+    }
+  ],
+  "gaps": [
+    "Local PyInstaller unavailable - cannot verify spec analysis output",
+    "Local ISCC unavailable - cannot verify ISS compilation",
+    "No clean Windows 10/11 VM test run documented",
+    "No CI workflow (.github/workflows/build-installer.yml) created yet",
+    "No code signing certificate configured"
+  ]
+}

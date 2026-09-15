@@ -35,14 +35,16 @@ This script:
 
 ## Executable Outputs (PyInstaller)
 
-Four frozen executables are produced:
+Six frozen executables are produced:
 
 | Executable | Purpose |
 |------------|---------|
 | `KDQN-TimeShield-Admin.exe` | Elevated admin GUI |
 | `KDQN-TimeShield-Guard.exe` | Background enforcement guard |
+| `KDQN-TimeShield-Overlay.exe` | Interactive always-on-top countdown |
 | `KDQN-TimeShield-Installer.exe` | Frozen installation authority |
 | `KDQN-TimeShield-Uninstaller.exe` | Frozen uninstall authority |
+| `KDQN-TimeShield-Recovery.exe` | One-file recovery authority used before replacing a broken install |
 
 ---
 
@@ -59,6 +61,7 @@ After installation, the following structure exists under `%ProgramData%\KDQN-Tim
 └── app\
     ├── Admin\KDQN-TimeShield-Admin.exe
     ├── Guard\KDQN-TimeShield-Guard.exe
+    ├── Overlay\KDQN-TimeShield-Overlay.exe
     ├── KDQN-TimeShield-Installer.exe
     └── KDQN-TimeShield-Uninstaller.exe
 ```
@@ -67,7 +70,7 @@ After installation, the following structure exists under `%ProgramData%\KDQN-Tim
 
 ## Security Authority
 
-**Installation and uninstallation authority remains in the shared Python modules embedded in the frozen executables.** The four executable entrypoints are thin dispatchers around that shared authority; the packaged target does not need a Python installation or source files.
+**Installation and uninstallation authority remains in the shared Python modules embedded in the frozen executables.** The entrypoints are thin dispatchers around that shared authority; the packaged target does not need a Python installation or source files. The recovery executable is embedded in the Setup and extracted before payload copy when an older or partial installation is detected. It recognizes both `C:\ProgramData\KDQN-TimeShield` and the legacy `C:\ProgramData\KDQN` layout, validates the current admin password once when both layouts are present, uses that authorization to remove the stale legacy layout, stops the installed Guard/Admin/Overlay processes, and verifies cleanup before file copy begins. A legacy-only recovery still requires its own legacy password. Setup and recovery diagnostics are copied outside the removable payload to `C:\ProgramData` and `%TEMP%`.
 
 1. Request elevation via UAC manifest
 2. Execute the shared installer authority embedded in the frozen executable
@@ -77,6 +80,13 @@ This design ensures:
 - No generated secrets at build time (no embedded credentials, keys, or tokens)
 - Source-of-truth logic stays in auditable `.py` files
 - The same `install.py` / `uninstall.py` used by developers (`install.bat`) are the ones executed during end-user install/uninstall
+
+After installation, the shared authority creates one protected Task Scheduler
+task named `KDQN-TimeShield-Guard`. It runs the installed Guard action as
+SYSTEM at the highest available level, starts at logon, ignores duplicate
+instances, and restarts after eligible failures. Blocking is enabled and
+applied before installation reports success; the GUI only edits signed state
+and never owns the Guard process.
 
 ---
 
@@ -103,13 +113,14 @@ The build process **does not generate, embed, or derive any secrets**:
 
 ## Conditional Build & Runtime Acceptance
 
-> **⚠️ Current workspace status:** The repository **lacks** `pyinstaller` and `iscc` (Inno Setup Compiler) in the build environment, and there is **no clean-VM evidence** (fresh Windows 10/11 VM test run) documented.
+> **⚠️ Current workspace status (2026-09-15):** This workspace has PyInstaller 6.22.2 in `.venv` and Inno Setup 6.7.3 installed. The local build and an approved-workstation recovery/reinstall acceptance run completed successfully. There is still **no clean-VM evidence** (fresh Windows 10/11 VM test run) documented.
 
 Therefore:
 
 | Gate | Status | Condition to Pass |
 |------|--------|-------------------|
-| **Build Acceptance** | **Conditional** | Successful `packaging\build.ps1 -Clean` run on a machine with PyInstaller 6 + Inno Setup 6 installed, producing all four executables and `KDQN-TimeShield-Setup.exe` |
+| **Build Acceptance** | **PASS (local build)** | `packaging\build.ps1 -Clean` produced all six executables and `KDQN-TimeShield-Setup-1.0.13.exe` |
+| **Current-workstation Acceptance** | **PASS** | On 2026-09-15, elevated Setup recovery removed both current and legacy layouts using the current password, reinstall completed, and elevated `KDQN-TimeShield-Installer.exe --check` returned `All required checks: OK` |
 | **Runtime Acceptance** | **Conditional** | Installer executes on a clean Windows 10/11 VM, produces the exact ProgramData layout above, application starts, and uninstall restores machine state |
 
 **Do not ship** until both gates have documented PASS evidence from a clean-VM run.
@@ -120,10 +131,11 @@ Therefore:
 
 - [ ] `packaging/build.ps1` — build script (present)
 - [ ] `packaging/kdqn-timeshield.iss` — Inno Setup script (present)
-- [ ] `packaging/*.spec` — PyInstaller spec files for four executables (present)
+- [ ] `packaging/*.spec` — PyInstaller spec files for six executables (present)
 - [ ] `install.py` / `uninstall.py` — authority scripts (present)
 - [ ] `install.bat` — developer entry point (present)
-- [ ] Clean-VM build log (pending)
+- [x] Local build log and artifacts (2026-09-15)
+- [x] Approved-workstation recovery/reinstall and elevated `--check` (2026-09-15)
 - [ ] Clean-VM install/uninstall test log (pending)
 
 ---

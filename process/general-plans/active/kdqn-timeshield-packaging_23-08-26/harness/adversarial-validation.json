@@ -1,0 +1,36 @@
+{
+  "task": "KDQN TimeShield Recovery data-cleanup WinError 32 investigation",
+  "scenarios": [
+    {
+      "scenario": "External antivirus, indexer, backup, or scanner holds a log handle",
+      "ruled_out": false,
+      "rationale": "WinError 32 supports an incompatible open handle, but target process/handle evidence is missing."
+    },
+    {
+      "scenario": "Managed Guard, Admin, Overlay, or helper retains a handle after process-stop",
+      "ruled_out": false,
+      "rationale": "process-stop passed for known identities, but that gate does not prove all handles or untracked helpers are gone."
+    },
+    {
+      "scenario": "Recovery current working directory locks the protected tree",
+      "ruled_out": true,
+      "rationale": "Inno starts Recovery with {tmp} as its working directory; the target tree is outside that cwd."
+    },
+    {
+      "scenario": "ACL, read-only, system, or hidden attributes are the primary cause",
+      "ruled_out": true,
+      "rationale": "The cleanup path grants ACL and clears attributes; the reported error is WinError 32, a sharing violation."
+    },
+    {
+      "scenario": "recovery_pid=6944 identifies the lock owner",
+      "ruled_out": true,
+      "rationale": "The value is written from os.getpid by the Recovery/uninstaller result writer."
+    },
+    {
+      "scenario": "Target binary is the same as the current checkout remediation",
+      "ruled_out": false,
+      "rationale": "Target SHA-256 and provenance were not supplied; local hashes do not establish target identity."
+    }
+  ],
+  "notes": "No process was terminated and no lock was manipulated during this investigation. Remaining scenarios require read-only target evidence."
+}

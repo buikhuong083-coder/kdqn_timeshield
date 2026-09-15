@@ -1,0 +1,63 @@
+{
+  "task": "KDQN TimeShield Recovery data-cleanup WinError 32 investigation",
+  "commands": [
+    {
+      "name": "targeted lifecycle tests",
+      "command": "python -m unittest -v tests.test_guard_lifecycle.LoggingFallbackTests tests.test_guard_lifecycle.LifecycleOrderingTests tests.test_guard_lifecycle.UninstallAuthorizationTests",
+      "result": "PASS",
+      "notes": "18 tests passed; test-only execution, no install or uninstall."
+    },
+    {
+      "name": "source whitespace check",
+      "command": "git diff --check -- uninstall.py lib/common.py packaging/kdqn-timeshield.iss",
+      "result": "PASS",
+      "notes": "No whitespace errors in the inspected source diff."
+    },
+    {
+      "name": "logger handle probe",
+      "command": "isolated temporary common.log write followed by temporary-tree removal",
+      "result": "PASS",
+      "notes": "Scoped logging handle closed; local probe removed its temporary tree."
+    },
+    {
+      "name": "target incident evidence",
+      "command": "operator-provided target evidence: stage=data-cleanup, WinError 32, logs removal failure, recovery_pid=6944",
+      "result": "OBSERVED",
+      "notes": "Confirms a sharing-violation boundary but does not identify the lock owner."
+    },
+    {
+      "name": "target artifact provenance",
+      "command": "target SHA-256 and Recovery provenance record",
+      "result": "SKIP",
+      "notes": "Not supplied; local hashes cannot prove target binary identity."
+    }
+  ],
+  "manualChecks": [
+    {
+      "check": "Recovery working directory",
+      "result": "PASS",
+      "notes": "Inno invokes Recovery from {tmp}; current-working-directory self-lock is not the primary explanation."
+    },
+    {
+      "check": "Managed lifecycle ordering",
+      "result": "PASS",
+      "notes": "Target says process-stop passed before data-cleanup; this does not prove every external handle is closed."
+    },
+    {
+      "check": "ACL and attributes",
+      "result": "NOT_PRIMARY",
+      "notes": "Cleanup grants ACL and clears attributes; WinError 32 is a sharing violation rather than an ACL/read-only error."
+    },
+    {
+      "check": "Target lock owner",
+      "result": "UNVERIFIED",
+      "notes": "No target handle snapshot, Restart Manager result, failed child path, or locker process was supplied."
+    },
+    {
+      "check": "Development-machine safety",
+      "result": "PASS",
+      "notes": "No install, uninstall, Setup, Task Scheduler, firewall, hosts, registry, or lock operation ran locally."
+    }
+  ],
+  "result": "DONE_WITH_CONCERNS"
+}
