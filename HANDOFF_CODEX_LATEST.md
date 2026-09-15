@@ -1,6 +1,6 @@
 # KDQN TimeShield — Codex Handoff (Latest)
 
-Date: 2026-09-14
+Date: 2026-09-15
 Repository: D:\PythonProjects\kdqn_security
 Branch: main
 
@@ -8,11 +8,14 @@ Branch: main
 
 - Countdown overlay show/hide is implemented and the 500 ms polling path keeps checkbox changes responsive without restarting the overlay on every toggle.
 - Recovery now validates the current KDQN TimeShield password once when both the current and legacy layouts are present, then removes both layouts. A legacy-only recovery still requires the legacy password.
-- `packaging\build.ps1 -Clean` completed with PyInstaller 6.22.2 and Inno Setup 6.7.3. The generated Setup 1.0.13 SHA-256 is `37FC11873615F8318C965CB429268F0EFF6E9CD230A170D6E7191F0934D21392`.
+- `packaging\build.ps1 -Clean` completed with PyInstaller 6.22.2 and Inno Setup 6.7.3. The generated Setup 1.0.13 SHA-256 is `A8CD74EAA0854E8F65EA99D8620926BD62D3C546AA65199E26C482B07CCFB17D`.
 - Approved-workstation acceptance passed: elevated Setup recovery removed both layouts, reinstall completed, and elevated `KDQN-TimeShield-Installer.exe --check` returned `All required checks: OK`.
 - `0 created, 5 skipped` firewall rules is expected on this machine because none of the five default game executable paths exists; configured existing executable paths are reconciled lazily.
 - Safe self-tests, crypto self-test, targeted lifecycle tests, AST/import smoke, and temporary-prefix bytecode compilation passed. The full suite reached 169 tests with six failures limited to protected live-install/process-identity tests from the restricted non-elevated shell; this is recorded as an environment limitation, not a clean pass.
 - Remaining release gate: clean-VM install/uninstall evidence is still pending. Do not represent the current-workstation acceptance as clean-VM validation.
+- Git integration is complete: `1df88f7` and merge commit `fd1d7dd` are on `origin/main`.
+
+This current checkpoint is authoritative. The detailed investigation notes below are historical context and may describe earlier pending states.
 
 ## Read first
 
@@ -102,7 +105,7 @@ Passed before the native failure:
     Focused installer tests
     => 3/3, PASS
 
-The repository suite passed with 159 tests before the live installation. After the live installation, a later full run reported 160 tests with 6 cleanup errors caused by Access denied, the live SYSTEM guard.pid, and the real Task Scheduler task. Do not run the full suite against a live C:\ProgramData\KDQN-TimeShield installation unless the user explicitly approves an isolated strategy.
+The latest repository suite reached 169 tests with six failures caused by Access denied while the restricted shell inspected the live SYSTEM guard PID and protected `guard.stop` path. Treat this as an environment limitation, not a clean full pass; use an elevated or isolated strategy before interpreting those live-install lifecycle tests.
 
 The literal command form with lib\*.py failed with Python error 22 because Python does not expand wildcards itself on Windows. The same check passed when given an expanded file list.
 
@@ -213,14 +216,10 @@ The default bytecode location `lib\__pycache__` is currently not writable in
 this live tree, so use a temporary `PYTHONPYCACHEPREFIX` for future compile
 checks. Do not run the full suite against the live installation.
 
-## Manual checks not completed
+## Remaining acceptance work
 
-The following remain uncompleted:
-
-- post-login `guard.pid` cleanup during the appropriate lifecycle;
-- admin password change and re-login.
-
-The elevated admin GUI had been opened, but password entry was not automated.
+- Clean-VM install, reboot, runtime, and uninstall evidence remains pending.
+- The approved workstation recovery/reinstall and elevated frozen installer `--check` have already passed.
 
 ## Safety boundaries
 
@@ -231,18 +230,16 @@ The elevated admin GUI had been opened, but password entry was not automated.
 - Preserve the one-lock lifecycle and fail-closed safe mode.
 - A passing unit suite is not clean-VM acceptance.
 - Do not claim protection against boot-media/reinstall access or a hostile administrator.
-- Leave all changes uncommitted unless the user explicitly asks for a commit.
+- Do not create new commits or push new changes unless the user explicitly asks for it.
 
 ## Recommended continuation
 
-1. Read the repository context and inspect git status, the relevant diff, lib/windows.py, guard.py, and the helper path.
-2. Read the dated log and collect read-only diagnostics for the lock failure.
-3. Reproduce the helper failure safely in a temporary fixture or mocked test.
-4. Confirm the root cause before editing. Add a focused regression test for any deterministic source bug.
-5. Run safe focused checks first; avoid the live full suite while the SYSTEM guard and real task remain installed.
-6. If the native lock path is fixed or explicitly cleared, resume the existing Windows runbook sequentially and stop at the next native failure.
-7. Report exact evidence and do not commit or push.
+1. Read `AGENTS.md`, `process/context/all-context.md`, and `process/context/tests/all-tests.md`.
+2. Treat the current checkpoint above as the source of truth; do not repeat the completed installer, recovery, overlay, or lock-helper investigations.
+3. Keep the standard-library runtime boundary and the safe Windows-test mutation rules.
+4. If additional release validation is requested, run the clean-VM acceptance sequence and record the evidence in `packaging/README.md` and the Windows test runbook.
+5. For new implementation work, add focused tests first and verify source plus frozen compatibility before claiming completion.
 
 ## Prompt to give the other Codex
 
-Read HANDOFF_CODEX_LATEST.md completely, then read AGENTS.md and the routed context files it names. Continue the KDQN TimeShield work from Resolved native blocker. Do not repeat the confirmed root-cause investigation. Do not reset, clean, delete, revert, commit, push, uninstall, or mutate hosts/firewall/registry/ACL/Task Scheduler/workstation lock state without explicit approval. Resume the existing manual runbook only when explicitly approved, and verify any further change with safe focused tests.
+Read `HANDOFF_CODEX_LATEST.md` completely, then read `AGENTS.md`, `process/context/all-context.md`, and `process/context/tests/all-tests.md`. Continue from the current checkpoint: implementation, approved-workstation recovery/reinstall, packaging, commit, and push are complete; clean-VM acceptance is the remaining release gate. Do not repeat completed investigations or mutate hosts/firewall/registry/ACL/Task Scheduler/workstation lock state without explicit approval. Verify any new change with focused tests and preserve the threat-model boundary.

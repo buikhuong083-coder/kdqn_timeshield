@@ -8,7 +8,7 @@ date: 12-08-26
 
 # KDQN TimeShield - All Context
 
-Last updated: 2026-09-07
+Last updated: 2026-09-15
 
 This file is the root context entrypoint for the repo.
 
@@ -18,6 +18,17 @@ Use it for two things:
 2. broad architecture and repository understanding
 
 Start here before loading deeper context files.
+
+## Current Project Status (2026-09-15)
+
+- The current implementation uses one protected SYSTEM Task Scheduler task named `KDQN-TimeShield-Guard` plus a separate interactive countdown overlay.
+- Countdown overlay show/hide is implemented; the overlay polls signed state every 500 ms, so checkbox changes do not restart the process or cause UI lag.
+- Recovery accepts the current TimeShield password once when both current and legacy layouts are present, then cleans both layouts. Legacy-only recovery still requires the legacy password.
+- Approved-workstation acceptance passed: elevated Setup recovery removed both layouts, reinstall completed, and elevated `KDQN-TimeShield-Installer.exe --check` returned `All required checks: OK`.
+- `packaging\build.ps1 -Clean` completed with PyInstaller 6.22.2 and Inno Setup 6.7.3. Setup 1.0.13 SHA-256: `A8CD74EAA0854E8F65EA99D8620926BD62D3C546AA65199E26C482B07CCFB17D`.
+- Git integration is complete through merge commit `fd1d7dd`; `main` and `origin/main` are synchronized.
+- Verification: guard self-test, crypto self-test, AST/import smoke, temporary-prefix compilation, frozen Guard self-test, targeted lifecycle tests, and packaging build passed. The full suite reached 169 tests with six restricted-shell failures involving protected live-install PID/`guard.stop` access; do not report that run as a clean full pass.
+- The only release gate still pending is clean-VM install/uninstall/reboot evidence. Do not treat approved-workstation acceptance as clean-VM validation.
 
 ---
 

@@ -3,12 +3,22 @@ name: context:tests
 description: "tests group entrypoint — Python unittest suite, guard selftests, packaging verification, and safe Windows manual boundaries"
 keywords: tests, testing, verification, self-test, selftest, unittest, guard lifecycle, hosts, firewall, Task Scheduler, packaging, build
 related: []
-date: 07-09-26
+date: 15-09-26
 ---
 
 # KDQN TimeShield - All Tests
 
 Attach this file after `process/context/all-context.md` when the task involves testing, verification, or test debugging.
+
+## Current verification status (2026-09-15)
+
+- `python guard.py --selftest`: PASS.
+- `python -c "import lib.crypto as c; c._selftest()"`: PASS.
+- AST/import smoke and temporary-prefix `py_compile`: PASS.
+- `packaging\build.ps1 -Clean`: PASS; PyInstaller 6.22.2 and Inno Setup 6.7.3 produced the six-executable package.
+- Frozen Guard `--selftest`: PASS; non-elevated Recovery startup correctly refused with an administrator-rights error.
+- Full repository suite: 169 tests, six failures caused by the restricted shell's inability to inspect protected live-install processes and `guard.stop`; this is an environment limitation, not evidence of a clean pass.
+- Approved-workstation recovery/reinstall and elevated frozen installer `--check`: PASS. Clean-VM acceptance remains pending.
 
 ## Current verification layers
 
